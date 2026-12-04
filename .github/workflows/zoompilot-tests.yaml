@@ -77,6 +77,7 @@ jobs:
               openpilot/sunnypilot/sunnylink/athena/tests/test_sunnylinkd.py \
               openpilot/sunnypilot/models/tests/test_manager_download.py \
               openpilot/sunnypilot/mads/tests/test_mads_state_machine.py \
+              openpilot/sunnypilot/common/tests/test_ignition.py \
               openpilot/selfdrive/ui/sunnypilot/tests/test_accelerator_ui.py \
               openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py; do
             uv run --with pytest pytest -q -p no:cacheprovider "$suite" || failed=1
