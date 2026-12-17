@@ -20,6 +20,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import 
 E2E_ASSISTS_MIGRATED = "ExperimentalAssistsDefaultOn"
 E2E_ASSISTS = ("ExperimentalModeSetSpeed",)
 OLD_LANE_CENTER_READOUT = "BlendfulReadout"
+OLD_SCREEN_SAVER_TOGGLE = "ScreenSaverEnabled"
+SCREEN_SAVER_STYLE_OFF = 0  # ScreenSaverStyle.OFF; not imported, so the manager never loads the UI package
 
 
 def _migrate_e2e_assists_on(params: Params) -> None:
@@ -62,8 +64,23 @@ def _fold_speed_limit_sources(params: Params) -> None:
     cloudlog.exception("params_migration_zp: SpeedLimitPolicy fold failed, retrying next boot")
 
 
+def _migrate_screen_saver_style(params: Params) -> None:
+  # The screen saver's on/off toggle became a style choice 2026-12-16: an install that turned it off
+  # keeps it off. The old key is then removed. manager_init writes its default (on) back, which
+  # migrates to nothing, so no marker: a restored backup that has it off still turns the saver off.
+  try:
+    path = Path(params.get_param_path(OLD_SCREEN_SAVER_TOGGLE))
+    if path.is_file() and path.read_bytes().strip() == b"0":  # read raw: works once the key is undeclared too
+      params.put("ScreenSaverStyle", SCREEN_SAVER_STYLE_OFF, block=True)
+      cloudlog.info("params_migration_zp: screen saver toggle off migrated to ScreenSaverStyle off")
+    path.unlink(missing_ok=True)
+  except Exception:
+    cloudlog.exception("params_migration_zp: screen saver style migration failed, retrying next boot")
+
+
 def run_migration_zp(params: Params) -> None:
   _migrate_e2e_assists_on(params)
+  _migrate_screen_saver_style(params)
   _migrate_lane_center_ui(params)
   _fold_speed_limit_sources(params)
   seed_car_defaults_offroad(params)

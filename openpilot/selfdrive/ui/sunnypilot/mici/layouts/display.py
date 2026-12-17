@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.sunnypilot.mici.widgets.button import BigParamOption
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import ONROAD_BRIGHTNESS_TIMER_VALUES, OnroadBrightness
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 
@@ -51,6 +52,15 @@ def _timer_picker_label(val):
   if val < 60:
     return str(val)
   return str(int(val / 60))
+
+
+def _screensaver_label(val):
+  return {
+    ScreenSaverStyle.OFF: tr("off"),
+    ScreenSaverStyle.ZOOMPILOT: "zoompilot",
+    ScreenSaverStyle.LAST_DRIVE: tr("last drive"),
+    ScreenSaverStyle.RIBBON: tr("ribbon"),
+  }.get(val, str(val))
 
 
 def _timeout_label(val):
@@ -97,8 +107,16 @@ class DisplayLayoutMici(NavScroller):
     self._home_model = BigParamControl(tr("model on home"), "HomeShowActiveModel",
                                        description=tr("Shows the driving model's name at the bottom of the home screen."))
 
-    self._screensaver = BigParamControl(tr("screen saver"), "ScreenSaverEnabled",
-                                        description=tr("Shows a screen saver when offroad and idle, instead of a dark screen."))
+    self._screensaver = BigParamOption(
+      tr("screen saver"), "ScreenSaverStyle",
+      min_value=ScreenSaverStyle.OFF, max_value=ScreenSaverStyle.RIBBON,
+      label_callback=_screensaver_label,
+      picker_label_callback=_screensaver_label,
+      picker_item_width=260,
+      description=tr("What shows when offroad and idle, instead of a dark screen.\n" +
+                     "Last drive shows the last drive's route and totals; while selected,\n" +
+                     "the route is stored on this device, not in backups."),
+    )
     # Match the TICI screen-saver range and one-minute step.
     self._screensaver_timeout = BigParamOption(
       tr("saver duration"), "ScreenSaverTimeout",
@@ -125,5 +143,6 @@ class DisplayLayoutMici(NavScroller):
     self._brightness_timer.set_enabled(
       brightness_val not in (OnroadBrightness.AUTO, OnroadBrightness.AUTO_DARK)
     )
-    # gated like the brightness timer above; the param keeps its value while the toggle is off
-    self._screensaver_timeout.set_enabled(self._screensaver._checked)
+    # gated like the brightness timer above; the param keeps its value while the saver is off
+    style = ui_state.params.get("ScreenSaverStyle", return_default=True)
+    self._screensaver_timeout.set_enabled(style != ScreenSaverStyle.OFF)

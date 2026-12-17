@@ -12,11 +12,13 @@ from opendbc.car.structs import car
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
+from openpilot.selfdrive.ui.sunnypilot.last_drive_recorder import LastDriveRecorder
 from openpilot.selfdrive.ui.sunnypilot.ui_state_zp import UIStateZP
 from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source
 from openpilot.sunnypilot.sunnylink.sunnylink_state import SunnylinkState
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
 from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.helpers import icbm_applicable
 from openpilot.sunnypilot.selfdrive.car.mazda_torque_seed import keeps_torque_settings
 
@@ -53,6 +55,8 @@ class UIStateSP(UIStateZP):
     self.sunnylink_state = SunnylinkState()
 
     self.screensaver = ScreenSaverSP(params=self.params)
+    self.screensaver_style: int | None = None  # None until the params thread first reads it
+    self.last_drive_recorder = LastDriveRecorder(self.params)
     self.screensaver_enabled: bool = False
 
     self.active_bundle = None
@@ -81,6 +85,10 @@ class UIStateSP(UIStateZP):
     UIStateZP.__init__(self)
 
   def update(self) -> None:
+    # every frame, where sm is updated; not before the params thread has read the style, so a boot
+    # never clears a stored drive on the default
+    if self.screensaver_style is not None:
+      self.last_drive_recorder.update(self.sm, self.started, self.screensaver_style)
     if self.sunnylink_enabled:
       self.sunnylink_state.start()
     else:
@@ -212,7 +220,8 @@ class UIStateSP(UIStateZP):
     self.turn_signals = self.params.get_bool("ShowTurnSignals")
     self.boot_offroad_mode = self.params.get("DeviceBootMode", return_default=True)
     self.always_offroad = self.params.get_bool("OffroadMode") or self.params.get_bool("OffroadModeRequested")  # applied or pending
-    self.screensaver_enabled = self.params.get_bool("ScreenSaverEnabled")
+    self.screensaver_style = self.params.get("ScreenSaverStyle", return_default=True)
+    self.screensaver_enabled = self.screensaver_style != ScreenSaverStyle.OFF
 
     if not self._sp_initialized:
       self._sp_initialized = True
@@ -274,7 +283,8 @@ class DeviceSP:
     self._blocked_by_screensaver = False
 
     if not on and _ui_state.screensaver_enabled:
-      if _ui_state.screensaver.was_dismissed:
+      # expired comes from the clock, so a widget pushed over the saver can't stop its countdown
+      if _ui_state.screensaver.was_dismissed or _ui_state.screensaver.expired:
         self.dismiss_screensaver(_ui_state)
       elif _ui_state.screensaver.is_active:
         self._blocked_by_screensaver = True
@@ -291,8 +301,12 @@ class DeviceSP:
       _ui_state.params.put_bool("OffroadModeRequested", True)
 
   def dismiss_screensaver(self, _ui_state) -> None:
-    if gui_app.get_active_widget() == _ui_state.screensaver:
+    saver = _ui_state.screensaver
+    if gui_app.get_active_widget() == saver:
       gui_app.pop_widget()
+    elif gui_app.widget_in_stack(saver):
+      # covered by a dialog pushed over it: take it out from under, so it can't come back on its own
+      gui_app.pop_widget(gui_app._nav_stack.index(saver))
     self._blocked_by_screensaver = False
 
   @staticmethod

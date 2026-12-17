@@ -443,3 +443,23 @@ def test_curve_speed_follows_slow_for_curves(params, monkeypatch, has_long, visi
   finally:
     for key in ("SmartCruiseControlVision", "SmartCruiseControlMap", "CurveSpeedProfile"):
       params.remove(key)
+
+
+@pytest.mark.parametrize(("style", "label", "duration_shown"), [
+  (0, "Off", False),
+  (1, "zoompilot", True),
+  (2, "Last Drive", True),
+  (3, "Ribbon", True),
+])
+def test_screen_saver_style_picker(params, style, label, duration_shown):
+  """The screen saver is one style picker: Off hides its duration, which keeps its stored value"""
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import DisplayLayout
+
+  params.put("ScreenSaverStyle", style, block=True)
+  params.put("ScreenSaverTimeout", 300, block=True)
+  layout = DisplayLayout()
+  layout._update_state()
+  assert layout._screensaver_style.action_item.current_value == style
+  assert DisplayLayout.screensaver_style_label(style) == label
+  assert layout._screensaver_timeout.is_visible == duration_shown
+  assert params.get("ScreenSaverTimeout") == 300

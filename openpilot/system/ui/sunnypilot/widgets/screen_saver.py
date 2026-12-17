@@ -4,39 +4,34 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-import os
-import random
 import time
 
 import raylib_nb as rl
 
-from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params
-from openpilot.system.ui.lib.application import gui_app, FontWeight
-from openpilot.system.ui.lib.text_measure import measure_text_cached
+from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle, make_style
 from openpilot.system.ui.widgets import Widget
 
 
 class ScreenSaverSP(Widget):
+  """Shown offroad, once the device would otherwise sleep, for ScreenSaverTimeout seconds. DeviceSP
+  pushes and pops it; the style (ScreenSaverStyle) is chosen each time it starts."""
+
   def __init__(self, params: Params | None = None):
     super().__init__()
     self.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
     self._params = params or Params()
-    self._is_mici = HARDWARE.get_device_type() == 'mici' or (HARDWARE.get_device_type() == "pc" and os.getenv("BIG") != "1")
-
-    self.x = 0.0
-    self.y = 100.0
-    self.vx = 120.0 if self._is_mici else 300.0
-    self.vy = 70.0 if self._is_mici else 200.0
-    self._hue = 150
-    self.color = rl.color_from_hsv(self._hue, 1, 1)
-
-    self.text = "zoompilot"
-    self.font_size = 50 if self._is_mici else 200
-    self._start_time = None
+    self._start_time: float | None = None
     self._dismiss = False
     self._screensaver_timeout = 300
-    self._hit_last_frame = False
+    self._style_id = ScreenSaverStyle.ZOOMPILOT
+    self._style = None
+
+  @property
+  def covers_screen(self) -> bool:
+    # the mici's nav stack draws the top two widgets: the home screen would render under the black
+    return True
 
   @property
   def is_active(self) -> bool:
@@ -46,74 +41,43 @@ class ScreenSaverSP(Widget):
   def was_dismissed(self) -> bool:
     return self._dismiss
 
+  @property
+  def expired(self) -> bool:
+    """from the clock alone, so the countdown runs even when something covers the saver and it isn't drawn"""
+    return self._start_time is not None and time.monotonic() - self._start_time > self._screensaver_timeout
+
+  @property
+  def style_id(self) -> int:
+    return self._style_id
+
   def initialize(self):
     self._screensaver_timeout = self._params.get("ScreenSaverTimeout", return_default=True)
     if self._start_time is None:
       self._start_time = time.monotonic()
+      self._style_id = self._params.get("ScreenSaverStyle", return_default=True)
+      self._style = make_style(self._style_id, self._params)
     self._dismiss = False
 
   def hide_event(self):
     super().hide_event()
     self._dismiss = False
     self._start_time = None
+    self._style = None  # the next start reads the style and the last drive afresh
 
   def _handle_mouse_release(self, mouse_pos):
     self._dismiss = True
     self._start_time = None
-    gui_app.pop_widget()
+    if gui_app.get_active_widget() is self:
+      gui_app.pop_widget()
     return super()._handle_mouse_release(mouse_pos)
 
   def _update_state(self):
     super()._update_state()
-
-    self.font = gui_app.font(FontWeight.AUDIOWIDE)
-    text_size = measure_text_cached(self.font, self.text, self.font_size, 0)
-    self.logo_width = text_size.x
-    self.logo_height = text_size.y
-
-    if self._start_time and time.monotonic() - self._start_time > self._screensaver_timeout:
+    if self.expired:
       self._dismiss = True
-      self._start_time = None
-
-    dt = rl.get_frame_time()
-
-    self.x += self.vx * dt
-    self.y += self.vy * dt
-
-    hit_x = hit_y = False
-    if self.x + self.logo_width > self.rect.width:
-      self.vx *= -1
-      self.x = self.rect.width - self.logo_width
-      hit_x = True
-    elif self.x < 0:
-      self.vx *= -1
-      self.x = 0
-      hit_x = True
-
-    if self.y + self.logo_height > self.rect.height:
-      self.vy *= -1
-      self.y = self.rect.height - self.logo_height
-      hit_y = True
-    elif self.y < 0:
-      self.vy *= -1
-      self.y = 0
-      hit_y = True
-
-    hit = hit_x or hit_y
-    if hit and not self._hit_last_frame:
-      while self._hue_dist((new_hue := random.randint(0, 360)), self._hue) < 120:
-        pass
-      self._hue = new_hue
-      self.color = rl.color_from_hsv(self._hue, 1, 1)
-    self._hit_last_frame = hit
-
-  @staticmethod
-  def _hue_dist(a, b):
-    d = abs(a - b)
-    return min(d, 360 - d)
 
   def _render(self, rect: rl.Rectangle):
-    self.set_rect(rect)
     rl.clear_background(rl.BLACK)
-    rl.draw_text_ex(self.font, self.text, rl.Vector2(int(self.x), int(self.y)), self.font_size, 0, self.color)
+    if self._style is not None and self._start_time is not None:
+      self._style.draw(rect, time.monotonic() - self._start_time)
     return -1

@@ -1,3 +1,12 @@
+zoompilot (unreleased)
+=====================
+* Screen saver styles: pick Off, zoompilot, Last Drive or Ribbon in Display settings (tici, mici and sunnylink)
+  * zoompilot: the boot logo's tiles light up in turn and fade, drifting around the screen.
+  * Last Drive: the last drive's route draws itself, with its distance, time, average speed and % engaged.
+  * Ribbon: a slowly folding red ribbon of light.
+  * Last Drive keeps only the last drive, on the device, and never in backups. Picking another style clears it.
+  * The screen saver toggle becomes the Off choice; a saver you turned off stays off.
+
 zoompilot v2026.12.15
 =====================
 * Mazda alpha longitudinal

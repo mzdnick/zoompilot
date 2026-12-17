@@ -382,34 +382,58 @@ class TestRoadEdgeLaneChange:
 
 
 class TestDisplayScreenSaver:
-  def test_timeout_gated_on_toggle_but_keeps_value(self, params):
+  def test_timeout_gated_on_style_but_keeps_value(self, params):
     """Gated the way the file gates its brightness timer: set_enabled from _update_state.
-    The stored timeout must survive the toggle being off."""
+    The stored timeout must survive the saver being off."""
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
 
-    params.put_bool("ScreenSaverEnabled", False, block=True)
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.OFF), block=True)
     params.put("ScreenSaverTimeout", 300, block=True)
     layout = DisplayLayoutMici()
     layout._update_state()
     assert not layout._screensaver_timeout.enabled, "timeout must reject input while saver is off"
     assert params.get("ScreenSaverTimeout") == 300, "gating must not touch the stored value"
 
-    params.put_bool("ScreenSaverEnabled", True, block=True)
-    layout._update_state()
-    assert layout._screensaver_timeout.enabled
+    for style in (ScreenSaverStyle.ZOOMPILOT, ScreenSaverStyle.LAST_DRIVE, ScreenSaverStyle.RIBBON):
+      params.put("ScreenSaverStyle", int(style), block=True)
+      layout._update_state()
+      assert layout._screensaver_timeout.enabled, f"{style.name} must enable the timeout"
     assert layout._screensaver_timeout.value == "5 minutes", "300 s must read as minutes"
 
-  def test_toggle_writes_param(self, params):
+  def test_style_labels(self, params):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici
-    from openpilot.system.ui.lib.application import MousePos
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
 
-    params.put_bool("ScreenSaverEnabled", True, block=True)
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.ZOOMPILOT), block=True)
+    layout = DisplayLayoutMici()
+    labels = {}
+    for style in ScreenSaverStyle:
+      params.put("ScreenSaverStyle", int(style), block=True)
+      layout._update_state()
+      labels[style] = layout._screensaver.value
+    assert labels == {ScreenSaverStyle.OFF: "off", ScreenSaverStyle.ZOOMPILOT: "zoompilot",
+                      ScreenSaverStyle.LAST_DRIVE: "last drive", ScreenSaverStyle.RIBBON: "ribbon"}
+
+  def test_default_is_zoompilot(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
+
+    params.remove("ScreenSaverStyle")
+    assert params.get("ScreenSaverStyle", return_default=True) == ScreenSaverStyle.ZOOMPILOT
     layout = DisplayLayoutMici()
     layout._update_state()
-    layout._screensaver._handle_mouse_release(MousePos(0, 0))
-    assert not params.get_bool("ScreenSaverEnabled")
-    layout._update_state()
-    assert not layout._screensaver_timeout.enabled, "gate must follow the tap"
+    assert layout._screensaver.value == "zoompilot"
+    assert layout._screensaver_timeout.enabled
+
+  def test_picker_spans_every_style(self, params):
+    from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
+
+    layout = DisplayLayoutMici()
+    picker = layout._screensaver.create_picker_screen()
+    assert picker is not None
+    assert (layout._screensaver._min_value, layout._screensaver._max_value) == (min(ScreenSaverStyle), max(ScreenSaverStyle))
 
 
 class TestJerkAwareToggle:

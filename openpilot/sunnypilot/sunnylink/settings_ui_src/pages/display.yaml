@@ -132,10 +132,21 @@ sections:
     widget: toggle
     title: Show Driving Model on Home Screen
     description: Name the active driving model on the offroad home screen.
-  - key: ScreenSaverEnabled
-    widget: toggle
+  - key: ScreenSaverStyle
+    widget: multiple_button
     title: Screen Saver
-    description: Show a screen saver when the device is offroad and idle, instead of turning the screen off.
+    description: What to show when the device is offroad and idle, instead of turning the screen off. Last Drive shows
+      the last drive's route and totals; while it is selected, the device stores the last drive's route, not in
+      backups. Picking another style deletes it.
+    options:
+    - value: 0
+      label: 'Off'
+    - value: 1
+      label: zoompilot
+    - value: 2
+      label: Last Drive
+    - value: 3
+      label: Ribbon
   - key: ScreenSaverTimeout
     widget: multiple_button
     title: Screen Saver Duration
@@ -162,6 +173,8 @@ sections:
     - value: 600
       label: 10 m
     enablement:
-    - type: param
-      key: ScreenSaverEnabled
-      equals: true
+    - type: not
+      condition:
+        type: param
+        key: ScreenSaverStyle
+        equals: 0

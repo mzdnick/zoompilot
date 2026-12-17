@@ -13,7 +13,8 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Policy
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.source_auto import AUTO
 from openpilot.sunnypilot.system.params_migration_zp import E2E_ASSISTS, E2E_ASSISTS_MIGRATED, OLD_LANE_CENTER_READOUT, \
-  run_migration_zp
+  OLD_SCREEN_SAVER_TOGGLE, SCREEN_SAVER_STYLE_OFF, run_migration_zp
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
 
 
 class TestE2EAssistsMigration(OpenpilotTestCase):
@@ -96,3 +97,45 @@ class TestSpeedLimitSourceFold(OpenpilotTestCase):
       params.put("SpeedLimitPolicy", int(kept), block=True)
       run_migration_zp(params)
       assert params.get("SpeedLimitPolicy") == kept
+
+
+class TestScreenSaverStyleMigration(OpenpilotTestCase):
+  """The old toggle off becomes the Off style; on, or never written, leaves the style alone. The old
+  key goes either way, and its default (on) coming back migrates to nothing."""
+
+  @staticmethod
+  def _old_toggle(params: Params) -> Path:
+    return Path(params.get_param_path(OLD_SCREEN_SAVER_TOGGLE))
+
+  def test_off_becomes_off_style(self):
+    params = Params()
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.RIBBON), block=True)
+    params.put_bool(OLD_SCREEN_SAVER_TOGGLE, False, block=True)
+    run_migration_zp(params)
+    assert params.get("ScreenSaverStyle") == ScreenSaverStyle.OFF
+    assert not self._old_toggle(params).exists()
+
+  def test_on_keeps_the_style(self):
+    params = Params()
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.RIBBON), block=True)
+    params.put_bool(OLD_SCREEN_SAVER_TOGGLE, True, block=True)
+    run_migration_zp(params)
+    assert params.get("ScreenSaverStyle") == ScreenSaverStyle.RIBBON
+    assert not self._old_toggle(params).exists()
+
+  def test_never_written_keeps_the_default(self):
+    params = Params()
+    run_migration_zp(params)
+    assert params.get("ScreenSaverStyle", return_default=True) == ScreenSaverStyle.ZOOMPILOT
+
+  def test_default_written_back_is_a_no_op(self):
+    params = Params()
+    params.put_bool(OLD_SCREEN_SAVER_TOGGLE, False, block=True)
+    run_migration_zp(params)
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.LAST_DRIVE), block=True)  # the driver picks a style
+    params.put_bool(OLD_SCREEN_SAVER_TOGGLE, True, block=True)  # manager_init's default, next boot
+    run_migration_zp(params)
+    assert params.get("ScreenSaverStyle") == ScreenSaverStyle.LAST_DRIVE
+
+  def test_off_constant_matches_the_enum(self):
+    assert SCREEN_SAVER_STYLE_OFF == ScreenSaverStyle.OFF

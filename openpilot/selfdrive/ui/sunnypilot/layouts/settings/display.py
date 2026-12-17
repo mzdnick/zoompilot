@@ -10,6 +10,7 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.sunnypilot.widgets.list_view import toggle_item_sp, option_item_sp
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle
 from openpilot.sunnypilot.system.params_migration import ONROAD_BRIGHTNESS_TIMER_VALUES
 
 
@@ -66,10 +67,17 @@ class DisplayLayout(Widget):
       title=lambda: tr("Show Driving Model on Home Screen"),
       description=lambda: tr("Name the active driving model on the offroad home screen."),
     )
-    self._screensaver_toggle = toggle_item_sp(
-      param="ScreenSaverEnabled",
+    self._screensaver_style = option_item_sp(
+      param="ScreenSaverStyle",
       title=lambda: tr("Screen Saver"),
-      description=lambda: tr("Show a screen saver when the device is offroad and idle, instead of turning the screen off."),
+      description=lambda: tr("What to show when the device is offroad and idle, instead of turning the screen off." +
+                             "<br>Last Drive shows the last drive's route and totals. While it is selected, " +
+                             "the device stores the last drive's route, not in backups. Picking another style deletes it."),
+      min_value=ScreenSaverStyle.OFF,
+      max_value=ScreenSaverStyle.RIBBON,
+      value_change_step=1,
+      label_callback=lambda value: self.screensaver_style_label(value),
+      inline=True
     )
     self._screensaver_timeout = option_item_sp(
       param="ScreenSaverTimeout",
@@ -85,10 +93,19 @@ class DisplayLayout(Widget):
       self._onroad_brightness_timer,
       self._interactivity_timeout,
       self._home_model_toggle,
-      self._screensaver_toggle,
+      self._screensaver_style,
       self._screensaver_timeout,
     ]
     return items
+
+  @staticmethod
+  def screensaver_style_label(val):
+    return {
+      ScreenSaverStyle.OFF: tr("Off"),
+      ScreenSaverStyle.ZOOMPILOT: "zoompilot",
+      ScreenSaverStyle.LAST_DRIVE: tr("Last Drive"),
+      ScreenSaverStyle.RIBBON: tr("Ribbon"),
+    }.get(val, str(val))
 
   @staticmethod
   def update_onroad_brightness(val):
@@ -109,7 +126,7 @@ class DisplayLayout(Widget):
     brightness_val = self._onroad_brightness.action_item.current_value
     self._onroad_brightness_timer.action_item.set_enabled(brightness_val not in (OnroadBrightness.AUTO, OnroadBrightness.AUTO_DARK))
 
-    self._screensaver_timeout.set_visible(self._screensaver_toggle.action_item.get_state())
+    self._screensaver_timeout.set_visible(self._screensaver_style.action_item.current_value != ScreenSaverStyle.OFF)
 
   def _render(self, rect):
     self._scroller.render(rect)

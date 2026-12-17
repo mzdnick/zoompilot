@@ -76,7 +76,11 @@ jobs:
       - name: tizi onroad and settings UI
         env:
           RAYLIB_BACKEND: headless
-        run: uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py
+        run: |
+          failed=0
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_tizi_settings.py || failed=1
+          uv run --with pytest pytest -q -p no:cacheprovider openpilot/selfdrive/ui/sunnypilot/tests/test_screensaver_big.py || failed=1
+          exit "$failed"
 
   jetlink:
     name: jetlink adapter, hook and UI tests
@@ -117,7 +121,10 @@ jobs:
               openpilot/sunnypilot/models/tests/test_manager_download.py \
               openpilot/sunnypilot/mads/tests/test_mads_state_machine.py \
               openpilot/selfdrive/ui/sunnypilot/tests/test_accelerator_ui.py \
-              openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py; do
+              openpilot/selfdrive/ui/sunnypilot/tests/test_model_info.py \
+              openpilot/selfdrive/ui/sunnypilot/tests/test_screensaver.py \
+              openpilot/selfdrive/ui/sunnypilot/tests/test_last_drive_recorder.py \
+              openpilot/sunnypilot/system/tests/test_params_migration_zp.py; do
             uv run --with pytest pytest -q -p no:cacheprovider "$suite" || failed=1
           done
           exit "$failed"
