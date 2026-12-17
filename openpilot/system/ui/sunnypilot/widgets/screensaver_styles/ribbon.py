@@ -17,7 +17,7 @@ import numpy as np
 
 from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.common import draw_strip
 
-N = 100            # points along the ribbon
+N = 240            # points along the ribbon
 FILAMENTS = 7      # thin threads across the band
 
 # the logo's tiles, brightened for black, in the order the colour moves through them
@@ -34,6 +34,22 @@ def _palette(u: np.ndarray) -> np.ndarray:
   f = x - np.floor(x)
   f = f * f * (3 - 2 * f)
   return PALETTE[i] + (PALETTE[(i + 1) % k] - PALETTE[i]) * f[:, None]
+
+
+def _bend_limit(pts: np.ndarray, reach: np.ndarray) -> np.ndarray:
+  """how far to pinch the band (0..1 per point) so it never reaches past a bend's centre: offsets bigger
+  than the radius of curvature fold the inner edge back over itself, which draws as spikes. Eased along
+  the length (a running minimum, then a blur), so the band narrows into a tight bend and widens out again."""
+  d = np.gradient(pts.astype(np.float64), axis=0)
+  dd = np.gradient(d, axis=0)
+  speed = np.linalg.norm(d, axis=1)
+  curvature = np.abs(d[:, 0] * dd[:, 1] - d[:, 1] * dd[:, 0]) / np.maximum(speed ** 3, 1e-9)
+  g = np.clip(0.8 / np.maximum(curvature * reach, 1e-9), 0.0, 1.0)
+  w = max(2, N // 40)
+  padded = np.pad(g, w, mode="edge")
+  g = np.lib.stride_tricks.sliding_window_view(padded, 2 * w + 1).min(axis=1)
+  k = np.hanning(2 * w + 3)[1:-1]
+  return np.convolve(np.pad(g, w, mode="edge"), k / k.sum(), mode="valid")
 
 
 def _pack(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
@@ -92,6 +108,12 @@ class RibbonStyle:
     edge_on = 1.0 - np.abs(c)                # 1 where the band is seen edge-on
     face = 0.55 + 0.45 * np.sin(phase)       # one face lit, the other darker
 
+    # pinched where the path bends tighter than the band is wide
+    extra = 0.025 * scale * taper + 1
+    pinch = _bend_limit(pts, np.abs(half * c) + extra).astype(np.float32)
+    hc = half * c * pinch
+    extra = extra * pinch
+
     d = np.gradient(pts, axis=0)
     n = np.stack([-d[:, 1], d[:, 0]], axis=1)
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-6)
@@ -115,13 +137,13 @@ class RibbonStyle:
     parts = []
     # 1. the body: a translucent sheet whose soft edges reach a little past the filaments, so it doubles
     # as the glow. Its colour runs from the deep red to the brighter red with the face that is turned to us
-    body_hw = np.abs(half * c) + 0.025 * scale * taper + 1
+    body_hw = np.abs(hc) + extra
     if strength >= 0.5:  # the faint companion is threads only
       parts += soft(pts, body_hw, base, (36 + 60 * face + 30 * edge_on) * strength * taper)
 
     # 2. filaments across the width; they converge and brighten where the band is edge-on
     fil_hw = max(0.6, 0.0016 * scale)
-    fp = pts[None] + n[None] * (half * c)[None, :, None] * self._off[:, :, None]       # F x N x 2
+    fp = pts[None] + n[None] * hc[None, :, None] * self._off[:, :, None]       # F x N x 2
     a = strength * taper[None] * self._fil_edge * (70 + 120 * edge_on ** 2 + 40 * face)[None]
     rgb = np.minimum(base + (40, 18, 18), 255)
     for k in range(FILAMENTS):
