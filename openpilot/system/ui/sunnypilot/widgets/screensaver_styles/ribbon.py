@@ -4,21 +4,43 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
-Ribbon of light: a deep red band, like a long-exposure light trail, flowing and turning over itself.
+Ribbon of light: a band like a long-exposure light trail, flowing and turning over itself, its colour
+moving slowly through the logo's: red, white, blue, and back.
 
 The band is a bundle of thin filaments spread across its width. Their spread follows cos(phase) along
 the length, so where the band turns edge-on they pinch together and brighten, and past that it shows
-its other face. On the mici a translucent sheet under the filaments gives the band body; the tici
-leaves it out, since filling it costs most of a frame there.
+its other face. A translucent sheet under the filaments gives the band body.
 """
 import math
 
 import numpy as np
 
-from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.common import RED, draw_strip, is_big, pack_array
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.common import draw_strip
 
 N = 100            # points along the ribbon
 FILAMENTS = 7      # thin threads across the band
+
+# the logo's tiles, brightened for black, in the order the colour moves through them
+PALETTE = np.array([(200, 32, 48), (214, 212, 208), (70, 120, 190)], np.float32)
+COLOR_PERIOD = 36.0   # s for the colour to go round once
+COLOR_SPAN = 0.45     # how much of the cycle the band shows end to end, so it is a gradient along it too
+
+
+def _palette(u: np.ndarray) -> np.ndarray:
+  """colours at cycle positions u (wrapping), eased between the palette's stops"""
+  k = len(PALETTE)
+  x = np.mod(u, 1.0) * k
+  i = np.floor(x).astype(int) % k
+  f = x - np.floor(x)
+  f = f * f * (3 - 2 * f)
+  return PALETTE[i] + (PALETTE[(i + 1) % k] - PALETTE[i]) * f[:, None]
+
+
+def _pack(rgb: np.ndarray, alpha: np.ndarray) -> np.ndarray:
+  """per-vertex colours (N x 3) with alphas (N), for rl.cpu.triangles"""
+  c = np.clip(np.rint(rgb), 0, 255).astype(np.uint32)
+  a = np.clip(np.rint(alpha), 0, 255).astype(np.uint32)
+  return c[:, 0] | c[:, 1] << 8 | c[:, 2] << 16 | a << 24
 
 
 def _join(strips: list[np.ndarray], colors: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -43,7 +65,6 @@ class RibbonStyle:
     self._taper = np.clip(np.sin(np.pi * self._s), 0.0, 1.0) ** 0.8
     self._off = np.linspace(-1.0, 1.0, FILAMENTS, dtype=np.float32)[:, None]   # across the band
     self._fil_edge = (1.0 - 0.55 * np.abs(self._off))                           # band edges a bit dimmer
-    self._sheet = not is_big()
 
   def _centerline(self, rect, t: float, seed: float) -> np.ndarray:
     s = self._s
@@ -58,8 +79,9 @@ class RibbonStyle:
          + 0.05 * np.sin(2 * np.pi * (3.3 * s + t / 19) + 0.4))
     return np.stack([rect.x + x * w, rect.y + y * h], axis=1).astype(np.float32)
 
-  def _band(self, rect, t: float, seed: float, strength: float, width_frac: float) -> None:
+  def _band(self, rect, t: float, seed: float, strength: float, width_frac: float, hue_t: float) -> None:
     pts = self._centerline(rect, t, seed)
+    base = _palette(hue_t / COLOR_PERIOD + COLOR_SPAN * self._s)
     scale = min(rect.width, rect.height)
     taper = self._taper
     half = width_frac * scale * (0.75 + 0.25 * np.sin(2 * np.pi * (0.6 * self._s + t / 33) + seed)) * taper
@@ -75,11 +97,11 @@ class RibbonStyle:
     n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-6)
     n = n.astype(np.float32)
 
-    def soft(center: np.ndarray, hw: np.ndarray, rgb, a_center: np.ndarray):
+    def soft(center: np.ndarray, hw: np.ndarray, rgb: np.ndarray, a_center: np.ndarray):
       """a band whose alpha falls from a_center on the line to 0 at +-hw: two strips meeting at the centre"""
       out = []
-      zero = pack_array(rgb, np.zeros(N))
-      mid = pack_array(rgb, a_center)
+      zero = _pack(rgb, np.zeros(N))
+      mid = _pack(rgb, a_center)
       for sgn in (1.0, -1.0):
         st = np.empty((2 * N, 2), np.float32)
         st[0::2] = center
@@ -94,29 +116,30 @@ class RibbonStyle:
     # 1. the body: a translucent sheet whose soft edges reach a little past the filaments, so it doubles
     # as the glow. Its colour runs from the deep red to the brighter red with the face that is turned to us
     body_hw = np.abs(half * c) + 0.025 * scale * taper + 1
-    if self._sheet and strength >= 0.5:  # the faint companion is threads only
-      parts += soft(pts, body_hw, RED, (36 + 60 * face + 30 * edge_on) * strength * taper)
+    if strength >= 0.5:  # the faint companion is threads only
+      parts += soft(pts, body_hw, base, (36 + 60 * face + 30 * edge_on) * strength * taper)
 
     # 2. filaments across the width; they converge and brighten where the band is edge-on
     fil_hw = max(0.6, 0.0016 * scale)
     fp = pts[None] + n[None] * (half * c)[None, :, None] * self._off[:, :, None]       # F x N x 2
     a = strength * taper[None] * self._fil_edge * (70 + 120 * edge_on ** 2 + 40 * face)[None]
-    rgb = (min(255, RED[0] + 40), RED[1] + 18, RED[2] + 18)
+    rgb = np.minimum(base + (40, 18, 18), 255)
     for k in range(FILAMENTS):
       st = np.empty((2 * N, 2), np.float32)
       st[0::2] = fp[k] + n * fil_hw
       st[1::2] = fp[k] - n * fil_hw
-      parts.append((st, np.repeat(pack_array(rgb, a[k]), 2)))
+      parts.append((st, np.repeat(_pack(rgb, a[k]), 2)))
 
     # 3. a hot core thread along the centre, brightest edge-on
     st = np.empty((2 * N, 2), np.float32)
     st[0::2] = pts + n * fil_hw * 1.3
     st[1::2] = pts - n * fil_hw * 1.3
-    parts.append((st, np.repeat(pack_array((255, 150, 140), strength * taper * (40 + 200 * edge_on ** 3)), 2)))
+    hot = base + (255 - base) * 0.55  # the core runs hotter, toward white
+    parts.append((st, np.repeat(_pack(hot, strength * taper * (40 + 200 * edge_on ** 3)), 2)))
 
     draw_strip(*_join([p for p, _ in parts], [c for _, c in parts]))
 
   def draw(self, rect, t: float) -> None:
     # a fainter, thinner companion behind, out of phase
-    self._band(rect, t * 0.85 + 13.0, 2.4, 0.38, 0.06)
-    self._band(rect, t, 0.0, 1.0, 0.095)
+    self._band(rect, t * 0.85 + 13.0, 2.4, 0.38, 0.06, t + COLOR_PERIOD / 3)
+    self._band(rect, t, 0.0, 1.0, 0.095, t)

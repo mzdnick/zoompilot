@@ -193,6 +193,15 @@ class TestDrawing:
   def test_ribbon(self, gui):
     draw_frames(RibbonStyle(), [0.0, 7.0, 300.0])
 
+  def test_ribbon_colour_moves_through_the_logo(self):
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.ribbon import PALETTE, _palette
+    k = len(PALETTE)
+    stops = _palette(np.arange(k + 1) / k)
+    assert np.allclose(stops[:k], PALETTE), "each palette colour is reached exactly"
+    assert np.allclose(stops[k], PALETTE[0]), "and the cycle wraps back to the first"
+    mid = _palette(np.array([0.5 / k]))[0]
+    assert np.allclose(mid, (PALETTE[0] + PALETTE[1]) / 2), "halfway between two stops is their mix"
+
   def test_last_drive_with_trace(self, gui):
     style = LastDriveStyle(a_drive(), True)
     draw_frames(style, [0.0, 5.0, 10.5, 14.0, 20.0, 22.0, 45.0])
