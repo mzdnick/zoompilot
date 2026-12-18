@@ -74,7 +74,7 @@ class DisplayLayout(Widget):
                              "<br>Last Drive shows the last drive's route and totals. While it is selected, " +
                              "the device stores the last drive's route, not in backups. Picking another style deletes it."),
       min_value=ScreenSaverStyle.OFF,
-      max_value=ScreenSaverStyle.RIBBON,
+      max_value=ScreenSaverStyle.ZOOM,
       value_change_step=1,
       label_callback=lambda value: self.screensaver_style_label(value),
       inline=True
@@ -105,6 +105,7 @@ class DisplayLayout(Widget):
       ScreenSaverStyle.ZOOMPILOT: "zoompilot",
       ScreenSaverStyle.LAST_DRIVE: tr("Last Drive"),
       ScreenSaverStyle.RIBBON: tr("Ribbon"),
+      ScreenSaverStyle.ZOOM: tr("Zoom"),
     }.get(val, str(val))
 
   @staticmethod

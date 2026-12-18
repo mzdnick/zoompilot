@@ -22,6 +22,8 @@ def test_styles_draw_on_the_big_ui(gui):
   assert gui.big_ui()
   draw_frames(ZoompilotStyle(), [0.0, 3.0])
   draw_frames(RibbonStyle(), [0.0, 9.0, 24.0])
+  from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.zoom import ZoomStyle
+  draw_frames(ZoomStyle(), [0.0, 14.5, 29.0])
   trace = LastDriveStyle(a_drive(), True)
   draw_frames(trace, [0.0, 12.0, 21.0])
   assert trace._trace

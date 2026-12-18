@@ -13,12 +13,16 @@ class ScreenSaverStyle(IntEnum):
   ZOOMPILOT = 1
   LAST_DRIVE = 2
   RIBBON = 3
+  ZOOM = 4
 
 
 def make_style(style: int, params):
   """the drawing for a ScreenSaverStyle value: an object with draw(rect, t). The last drive falls
   back to the logo until a drive has been recorded; OFF and unknown values draw the logo too, though
   the saver is never shown with OFF."""
+  if style == ScreenSaverStyle.ZOOM:
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.zoom import ZoomStyle
+    return ZoomStyle()
   if style == ScreenSaverStyle.RIBBON:
     from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.ribbon import RibbonStyle
     return RibbonStyle()

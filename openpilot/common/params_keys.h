@@ -207,7 +207,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"RoadEdgeLaneChangeEnabled", {PERSISTENT | BACKUP, INT, "0"}},
     {"RocketFuel", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ScreenSaverEnabled", {PERSISTENT | BACKUP, BOOL, "1"}},  // zoompilot: replaced by ScreenSaverStyle, read once by params_migration
-    {"ScreenSaverStyle", {PERSISTENT | BACKUP, INT, "1"}},  // zoompilot: 0 off, 1 zoompilot, 2 last drive, 3 ribbon
+    {"ScreenSaverStyle", {PERSISTENT | BACKUP, INT, "1"}},  // zoompilot: 0 off, 1 zoompilot, 2 last drive, 3 ribbon, 4 zoom
     {"ScreenSaverTimeout", {PERSISTENT | BACKUP, INT, "300"}},
     {"ShowAdvancedControls", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ShowTurnSignals", {PERSISTENT | BACKUP, BOOL, "0"}},

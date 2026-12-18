@@ -450,6 +450,7 @@ def test_curve_speed_follows_slow_for_curves(params, monkeypatch, has_long, visi
   (1, "zoompilot", True),
   (2, "Last Drive", True),
   (3, "Ribbon", True),
+  (4, "Zoom", True),
 ])
 def test_screen_saver_style_picker(params, style, label, duration_shown):
   """The screen saver is one style picker: Off hides its duration, which keeps its stored value"""

@@ -1564,6 +1564,10 @@
                 {
                   "value": 3,
                   "label": "Ribbon"
+                },
+                {
+                  "value": 4,
+                  "label": "Zoom"
                 }
               ]
             },

@@ -52,6 +52,8 @@ class TestStyleChoice:
   def test_each_value_draws_its_style(self, params):
     assert isinstance(make_style(ScreenSaverStyle.ZOOMPILOT, params), ZoompilotStyle)
     assert isinstance(make_style(ScreenSaverStyle.RIBBON, params), RibbonStyle)
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.zoom import ZoomStyle
+    assert isinstance(make_style(ScreenSaverStyle.ZOOM, params), ZoomStyle)
 
   def test_last_drive_falls_back_to_the_logo_until_a_drive_is_recorded(self, params):
     params.remove("LastDriveStats")
@@ -73,6 +75,11 @@ class TestStyleChoice:
     saver.hide_event()
     saver.initialize()
     assert isinstance(saver._style, ZoompilotStyle)
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.ZOOM), block=True)
+    saver.hide_event()
+    saver.initialize()
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.zoom import ZoomStyle
+    assert saver.style_id == ScreenSaverStyle.ZOOM and isinstance(saver._style, ZoomStyle)
 
 
 class TestSaverTiming:
@@ -192,6 +199,31 @@ class TestDrawing:
 
   def test_ribbon(self, gui):
     draw_frames(RibbonStyle(), [0.0, 7.0, 300.0])
+
+  def test_zoom(self, gui):
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.zoom import SWEEP_PERIOD, ZoomStyle
+    style = ZoomStyle()
+    draw_frames(style, [0.0, 7.0, SWEEP_PERIOD / 2, SWEEP_PERIOD, 300.0])
+    mh, mw = style._mask.shape
+    assert 0 <= style._x0 <= gui.width - mw and 0 <= style._y0 <= gui.height - mh, "the word fits on the screen"
+    placed = (style._x0, style._y0)
+    draw_frames(style, [400.0])
+    assert (style._x0, style._y0) == placed, "the word stays still; only the light moves"
+
+  def test_zoom_sweeps_go_behind_the_word(self, gui):
+    """in a sweep the ribbon lies along the word, mostly behind it, so the letters stand out against it"""
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.zoom import SWEEP_PERIOD, ZoomStyle
+    style = ZoomStyle()
+    draw_frames(style, [0.0])
+    rect = SimpleNamespace(x=0, y=0, width=gui.width, height=gui.height)
+    line = style._word_y * gui.height
+    def spread(t):
+      return np.abs(style._centerline(rect, t, 0.0)[:, 1] - line).mean()
+    def behind(t):
+      return (style._depth(t, 0.0) < 0).mean()
+    peak, free = SWEEP_PERIOD, SWEEP_PERIOD * 1.5
+    assert spread(peak) < 0.3 * spread(free), "drawn in along the word's line"
+    assert behind(peak) > 0.6 and 0.3 < behind(free) < 0.6, "mostly behind it in a sweep, about half otherwise"
 
   def test_ribbon_never_folds_in_a_tight_bend(self):
     """a thread that runs backwards where the band bends folds over itself, drawn as spikes; and the band

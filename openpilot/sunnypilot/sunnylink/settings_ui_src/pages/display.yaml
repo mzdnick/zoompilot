@@ -147,6 +147,8 @@ sections:
       label: Last Drive
     - value: 3
       label: Ribbon
+    - value: 4
+      label: Zoom
   - key: ScreenSaverTimeout
     widget: multiple_button
     title: Screen Saver Duration

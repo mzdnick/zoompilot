@@ -140,6 +140,13 @@ class RibbonStyle:
     return pts, n.astype(np.float32), hc, extra * pinch, c, phase
 
   def _band(self, rect, t: float, seed: float, strength: float, width_frac: float, hue_t: float) -> None:
+    parts = self._band_parts(rect, t, seed, strength, width_frac, hue_t)
+    draw_strip(*_join([p for p, _ in parts], [c for _, c in parts]))
+
+  def _band_parts(self, rect, t: float, seed: float, strength: float, width_frac: float,
+                  hue_t: float) -> list[tuple[np.ndarray, np.ndarray]]:
+    """the band as triangle strips with per-vertex colours: each strip has 2 vertices per path point,
+    in path order, so vertex v belongs to point v // 2"""
     pts, n, hc, extra, c, phase = self._geometry(rect, t, seed, width_frac)
     base = _palette(hue_t / COLOR_PERIOD + COLOR_SPAN * self._s)
     scale = min(rect.width, rect.height)
@@ -186,8 +193,7 @@ class RibbonStyle:
     st[1::2] = pts - n * fil_hw * 1.3
     hot = base + (255 - base) * 0.55  # the core runs hotter, toward white
     parts.append((st, np.repeat(_pack(hot, strength * taper * (40 + 200 * edge_on ** 3)), 2)))
-
-    draw_strip(*_join([p for p, _ in parts], [c for _, c in parts]))
+    return parts
 
   def draw(self, rect, t: float) -> None:
     # a fainter, thinner companion behind, out of phase

@@ -395,7 +395,7 @@ class TestDisplayScreenSaver:
     assert not layout._screensaver_timeout.enabled, "timeout must reject input while saver is off"
     assert params.get("ScreenSaverTimeout") == 300, "gating must not touch the stored value"
 
-    for style in (ScreenSaverStyle.ZOOMPILOT, ScreenSaverStyle.LAST_DRIVE, ScreenSaverStyle.RIBBON):
+    for style in (ScreenSaverStyle.ZOOMPILOT, ScreenSaverStyle.LAST_DRIVE, ScreenSaverStyle.RIBBON, ScreenSaverStyle.ZOOM):
       params.put("ScreenSaverStyle", int(style), block=True)
       layout._update_state()
       assert layout._screensaver_timeout.enabled, f"{style.name} must enable the timeout"
@@ -413,7 +413,8 @@ class TestDisplayScreenSaver:
       layout._update_state()
       labels[style] = layout._screensaver.value
     assert labels == {ScreenSaverStyle.OFF: "off", ScreenSaverStyle.ZOOMPILOT: "zoompilot",
-                      ScreenSaverStyle.LAST_DRIVE: "last drive", ScreenSaverStyle.RIBBON: "ribbon"}
+                      ScreenSaverStyle.LAST_DRIVE: "last drive", ScreenSaverStyle.RIBBON: "ribbon",
+                      ScreenSaverStyle.ZOOM: "zoom"}
 
   def test_default_is_zoompilot(self, params):
     from openpilot.selfdrive.ui.sunnypilot.mici.layouts.display import DisplayLayoutMici

@@ -60,6 +60,7 @@ def _screensaver_label(val):
     ScreenSaverStyle.ZOOMPILOT: "zoompilot",
     ScreenSaverStyle.LAST_DRIVE: tr("last drive"),
     ScreenSaverStyle.RIBBON: tr("ribbon"),
+    ScreenSaverStyle.ZOOM: tr("zoom"),
   }.get(val, str(val))
 
 
@@ -109,7 +110,7 @@ class DisplayLayoutMici(NavScroller):
 
     self._screensaver = BigParamOption(
       tr("screen saver"), "ScreenSaverStyle",
-      min_value=ScreenSaverStyle.OFF, max_value=ScreenSaverStyle.RIBBON,
+      min_value=ScreenSaverStyle.OFF, max_value=ScreenSaverStyle.ZOOM,
       label_callback=_screensaver_label,
       picker_label_callback=_screensaver_label,
       picker_item_width=260,
