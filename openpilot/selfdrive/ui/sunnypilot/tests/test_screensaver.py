@@ -194,20 +194,21 @@ class TestDrawing:
     draw_frames(RibbonStyle(), [0.0, 7.0, 300.0])
 
   def test_ribbon_never_folds_in_a_tight_bend(self):
-    """an offset past a bend's centre folds the band's inner edge back on itself: drawn as spikes"""
+    """a thread that runs backwards where the band bends folds over itself, drawn as spikes; and the band
+    may narrow into a bend only gradually, or it bulges beside it"""
     from types import SimpleNamespace
-    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.ribbon import _bend_limit
     style = RibbonStyle()
     for rect in (SimpleNamespace(x=0, y=0, width=536, height=240), SimpleNamespace(x=0, y=0, width=2160, height=1080)):
-      worst = 0.0
       for t in np.arange(0.0, 300.0, 0.5):
-        pts = style._centerline(rect, t, 0.0)
-        reach = np.full(len(pts), 0.12 * min(rect.width, rect.height))  # wider than the band ever is
-        d = np.gradient(pts.astype(np.float64), axis=0)
-        dd = np.gradient(d, axis=0)
-        curvature = np.abs(d[:, 0] * dd[:, 1] - d[:, 1] * dd[:, 0]) / np.maximum(np.linalg.norm(d, axis=1) ** 3, 1e-9)
-        worst = max(worst, float((reach * _bend_limit(pts, reach) * curvature).max()))
-      assert worst <= 0.8 + 1e-6, f"band reaches {worst:.2f} of a bend's radius"
+        for seed, width_frac in ((0.0, 0.095), (2.4, 0.06)):
+          pts, dirs, hc, extra, _, _ = style._geometry(rect, t, seed, width_frac)
+          tangent = np.gradient(pts.astype(np.float64), axis=0)
+          for reach in (np.abs(hc), np.abs(hc) + extra):
+            for side in (-1.0, 1.0):
+              edge = np.gradient(pts + dirs * (side * reach)[:, None], axis=0)
+              assert ((edge * tangent).sum(axis=1) > 0).all(), f"folds at t={t}"
+          pinch = extra / (0.025 * min(rect.width, rect.height) * style._taper + 1)  # 1 = not narrowed
+          assert np.abs(np.diff(pinch)).max() < 0.05, f"narrows abruptly at t={t}"
 
   def test_ribbon_colour_moves_through_the_logo(self):
     from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.ribbon import PALETTE, _palette

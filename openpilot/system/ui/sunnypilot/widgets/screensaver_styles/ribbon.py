@@ -24,6 +24,7 @@ FILAMENTS = 7      # thin threads across the band
 PALETTE = np.array([(200, 32, 48), (214, 212, 208), (70, 120, 190)], np.float32)
 COLOR_PERIOD = 36.0   # s for the colour to go round once
 COLOR_SPAN = 0.45     # how much of the cycle the band shows end to end, so it is a gradient along it too
+OFFSET_SMOOTH = 0.05  # how smoothly the threads' spread direction turns, as a fraction of the length
 
 
 def _palette(u: np.ndarray) -> np.ndarray:
@@ -36,16 +37,40 @@ def _palette(u: np.ndarray) -> np.ndarray:
   return PALETTE[i] + (PALETTE[(i + 1) % k] - PALETTE[i]) * f[:, None]
 
 
-def _bend_limit(pts: np.ndarray, reach: np.ndarray) -> np.ndarray:
-  """how far to pinch the band (0..1 per point) so it never reaches past a bend's centre: offsets bigger
-  than the radius of curvature fold the inner edge back over itself, which draws as spikes. Eased along
-  the length (a running minimum, then a blur), so the band narrows into a tight bend and widens out again."""
+def _unit_normals(pts: np.ndarray) -> np.ndarray:
+  d = np.gradient(pts, axis=0)
+  n = np.stack([-d[:, 1], d[:, 0]], axis=1)
+  return n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+
+
+def _smooth(pts: np.ndarray, sigma: float) -> np.ndarray:
+  """the path low-passed along its length (gaussian, sigma in points; ends held)"""
+  if sigma <= 0:
+    return pts
+  r = int(3 * sigma)
+  k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+  k /= k.sum()
+  padded = np.pad(pts, ((r, r), (0, 0)), mode="edge")
+  return np.stack([np.convolve(padded[:, i], k, mode="valid") for i in range(pts.shape[1])], axis=1)
+
+
+def _offset_dirs(pts: np.ndarray) -> np.ndarray:
+  """the direction the threads are spread along: the normal of the path smoothed, so it turns slowly. Along
+  the path's own normal, a tight bend swings the outer threads wide round it, as if pinned at the centre;
+  lights moving together keep their spacing, and their trails stay near-parallel through a bend."""
+  return _unit_normals(_smooth(pts.astype(np.float64), OFFSET_SMOOTH * len(pts)))
+
+
+def _bend_limit(pts: np.ndarray, dirs: np.ndarray, reach: np.ndarray) -> np.ndarray:
+  """how far to pinch the band (0..1 per point) so no thread runs backwards: a thread at offset o along dirs
+  moves at p' + o * dirs' and folds back on itself, drawn as spikes, where the turn of dirs outruns the path.
+  Eased along the length (a running minimum, then a blur), so the band narrows into a bend and widens out."""
   d = np.gradient(pts.astype(np.float64), axis=0)
-  dd = np.gradient(d, axis=0)
   speed = np.linalg.norm(d, axis=1)
-  curvature = np.abs(d[:, 0] * dd[:, 1] - d[:, 1] * dd[:, 0]) / np.maximum(speed ** 3, 1e-9)
+  turn = np.gradient(dirs, axis=0)
+  curvature = np.abs((turn * d).sum(axis=1)) / np.maximum(speed ** 2, 1e-9)
   g = np.clip(0.8 / np.maximum(curvature * reach, 1e-9), 0.0, 1.0)
-  w = max(2, N // 40)
+  w = max(2, N // 10)  # ease over a tenth of the length: narrowing any faster bulges the band
   padded = np.pad(g, w, mode="edge")
   g = np.lib.stride_tricks.sliding_window_view(padded, 2 * w + 1).min(axis=1)
   k = np.hanning(2 * w + 3)[1:-1]
@@ -95,9 +120,10 @@ class RibbonStyle:
          + 0.05 * np.sin(2 * np.pi * (3.3 * s + t / 19) + 0.4))
     return np.stack([rect.x + x * w, rect.y + y * h], axis=1).astype(np.float32)
 
-  def _band(self, rect, t: float, seed: float, strength: float, width_frac: float, hue_t: float) -> None:
+  def _geometry(self, rect, t: float, seed: float, width_frac: float):
+    """the band's centre, the threads' spread direction, its signed apparent half width, the glow's reach
+    past the threads, and the turn (cos of its phase, and its phase)"""
     pts = self._centerline(rect, t, seed)
-    base = _palette(hue_t / COLOR_PERIOD + COLOR_SPAN * self._s)
     scale = min(rect.width, rect.height)
     taper = self._taper
     half = width_frac * scale * (0.75 + 0.25 * np.sin(2 * np.pi * (0.6 * self._s + t / 33) + seed)) * taper
@@ -105,19 +131,21 @@ class RibbonStyle:
     # the turn: the band's apparent half-width is half * cos(phase)
     phase = 2 * np.pi * (1.15 * self._s + t / 31) + seed
     c = np.cos(phase).astype(np.float32)
+
+    # threads spread along a slowly turning direction, pinched where even that would fold them
+    extra = 0.025 * scale * taper + 1
+    n = _offset_dirs(pts)
+    pinch = _bend_limit(pts, n, np.abs(half * c) + extra)
+    hc = (half * c * pinch).astype(np.float32)
+    return pts, n.astype(np.float32), hc, extra * pinch, c, phase
+
+  def _band(self, rect, t: float, seed: float, strength: float, width_frac: float, hue_t: float) -> None:
+    pts, n, hc, extra, c, phase = self._geometry(rect, t, seed, width_frac)
+    base = _palette(hue_t / COLOR_PERIOD + COLOR_SPAN * self._s)
+    scale = min(rect.width, rect.height)
+    taper = self._taper
     edge_on = 1.0 - np.abs(c)                # 1 where the band is seen edge-on
     face = 0.55 + 0.45 * np.sin(phase)       # one face lit, the other darker
-
-    # pinched where the path bends tighter than the band is wide
-    extra = 0.025 * scale * taper + 1
-    pinch = _bend_limit(pts, np.abs(half * c) + extra).astype(np.float32)
-    hc = half * c * pinch
-    extra = extra * pinch
-
-    d = np.gradient(pts, axis=0)
-    n = np.stack([-d[:, 1], d[:, 0]], axis=1)
-    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-6)
-    n = n.astype(np.float32)
 
     def soft(center: np.ndarray, hw: np.ndarray, rgb: np.ndarray, a_center: np.ndarray):
       """a band whose alpha falls from a_center on the line to 0 at +-hw: two strips meeting at the centre"""
