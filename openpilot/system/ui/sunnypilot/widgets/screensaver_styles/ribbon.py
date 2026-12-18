@@ -18,7 +18,12 @@ import numpy as np
 from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.common import draw_strip
 
 N = 240            # points along the ribbon
-FILAMENTS = 7      # thin threads across the band
+# the threads across the band, like the trails of separate lights: unevenly spaced, each its own
+# brightness and width, a bright lead or two among them. (position across the band -1..1, brightness, width)
+THREADS = np.array([(-1.00, 0.45, 0.8), (-0.82, 0.70, 1.0), (-0.55, 1.00, 1.35), (-0.41, 0.40, 0.8),
+                    (-0.08, 0.80, 1.1), (0.17, 0.50, 0.9), (0.46, 0.95, 1.25), (0.63, 0.35, 0.75),
+                    (0.86, 0.65, 1.0), (1.00, 0.40, 0.8)], np.float32)
+FILAMENTS = len(THREADS)
 
 # the logo's tiles, brightened for black, in the order the colour moves through them
 PALETTE = np.array([(200, 32, 48), (214, 212, 208), (70, 120, 190)], np.float32)
@@ -104,8 +109,16 @@ class RibbonStyle:
     self._s = np.linspace(0.0, 1.0, N, dtype=np.float32)
     # taper the ends to nothing, so the band fades in and out of the dark
     self._taper = np.clip(np.sin(np.pi * self._s), 0.0, 1.0) ** 0.8
-    self._off = np.linspace(-1.0, 1.0, FILAMENTS, dtype=np.float32)[:, None]   # across the band
-    self._fil_edge = (1.0 - 0.55 * np.abs(self._off))                           # band edges a bit dimmer
+    self._off = THREADS[:, 0:1]                                  # across the band
+    self._gain = THREADS[:, 1:2] * (1.0 - 0.35 * np.abs(self._off))  # each thread's own brightness, edges dimmer
+    self._width = THREADS[:, 2]
+    # each thread's wander and shimmer: its own rates and phases, fixed so the look is designed, not random
+    k = np.arange(FILAMENTS, dtype=np.float32)[:, None]
+    self._wander_f = 0.6 + 0.37 * ((k * 7) % 5)        # cycles along the band
+    self._wander_p = 2 * np.pi * ((k * 0.618) % 1.0)
+    self._shimmer_f = 1.3 + 0.45 * ((k * 3) % 4)
+    self._shimmer_v = 0.09 + 0.035 * ((k * 5) % 3)    # how fast its pulses travel, band lengths per second
+    self._shimmer_p = 2 * np.pi * ((k * 0.382) % 1.0)
 
   def _centerline(self, rect, t: float, seed: float) -> np.ndarray:
     s = self._s
@@ -176,15 +189,21 @@ class RibbonStyle:
     if strength >= 0.5:  # the faint companion is threads only
       parts += soft(pts, body_hw, base, (36 + 60 * face + 30 * edge_on) * strength * taper)
 
-    # 2. filaments across the width; they converge and brighten where the band is edge-on
+    # 2. threads across the width; they converge and brighten where the band is edge-on. Each drifts a
+    # little toward and away from its neighbours, and pulses of light run along it at its own pace
     fil_hw = max(0.6, 0.0016 * scale)
-    fp = pts[None] + n[None] * hc[None, :, None] * self._off[:, :, None]       # F x N x 2
-    a = strength * taper[None] * self._fil_edge * (70 + 120 * edge_on ** 2 + 40 * face)[None]
+    s = self._s[None]
+    off = self._off + 0.07 * np.sin(2 * np.pi * self._wander_f * s + self._wander_p + 0.6 * seed + t / 11.0)
+    off = np.clip(off, -1.0, 1.0)
+    fp = pts[None] + n[None] * hc[None, :, None] * off[:, :, None]       # F x N x 2
+    shimmer = 0.62 + 0.38 * np.sin(2 * np.pi * self._shimmer_f * (s - self._shimmer_v * t) + self._shimmer_p + seed) ** 2
+    a = strength * taper[None] * self._gain * shimmer * (80 + 130 * edge_on ** 2 + 45 * face)[None]
     rgb = np.minimum(base + (40, 18, 18), 255)
     for k in range(FILAMENTS):
+      hw = fil_hw * self._width[k]
       st = np.empty((2 * N, 2), np.float32)
-      st[0::2] = fp[k] + n * fil_hw
-      st[1::2] = fp[k] - n * fil_hw
+      st[0::2] = fp[k] + n * hw
+      st[1::2] = fp[k] - n * hw
       parts.append((st, np.repeat(_pack(rgb, a[k]), 2)))
 
     # 3. a hot core thread along the centre, brightest edge-on

@@ -23,13 +23,14 @@ import raylib_nb as rl
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.common import blit_a8, gaussian_sprite
-from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.ribbon import COLOR_PERIOD, COLOR_SPAN, RibbonStyle, _join, _palette
+from openpilot.system.ui.sunnypilot.widgets.screensaver_styles.ribbon import COLOR_PERIOD, COLOR_SPAN, N, RibbonStyle, _join, _palette
 
 WORD = "zoom"
 LIGHT_DS = 8           # the light round the word is gathered on a grid this many times coarser
 SWEEP_PERIOD = 29.0    # s between the ribbons sweeping in along the word
 DEPTH_PERIOD = 23.0    # s for the in-front / behind pattern to travel along a ribbon
 KNEE = 190.0           # highlights above this roll off instead of clipping
+AFTERGLOW = 0.25       # s: flares rise and fade over about this long instead of popping on and off
 
 
 def _box_blur(img: np.ndarray, r: int, passes: int = 3) -> np.ndarray:
@@ -80,6 +81,10 @@ class ZoomStyle(RibbonStyle):
     rnd = random.Random()
     self._place = (rnd.uniform(-1.0, 1.0), rnd.uniform(-1.0, 1.0))
     self._word_y = 0.5  # the word's centre line, as a fraction of the height; set once the word is built
+    # flares, smoothed over time: each frame adds a share of the flares it sees, and the shares fade, so a
+    # flare swells in as a ribbon goes into a letter and cools as it moves on, leaving a brief hot trace
+    self._embers: list[tuple[float, float, np.ndarray, float, float]] = []  # x, y, rgb, share, born
+    self._last_t: float | None = None
 
   # --- the word -----------------------------------------------------------------------------------------
   def _build(self, rect) -> None:
@@ -108,6 +113,9 @@ class ZoomStyle(RibbonStyle):
     self._x0 = min(max(self._x0, 0), W - mw)
     self._y0 = min(max(self._y0, 0), H - mh)
     self._word_y = (self._y0 + mh / 2) / H
+
+    # how deep inside a letter each pixel is, softly: flares fade in as a crossing goes into a letter
+    self._inside = np.clip((_box_blur(mask, r=max(1, int(0.05 * th)), passes=2) - 0.3) / 0.5, 0.0, 1.0)
 
     # a thin bevel just inside the edges, which takes the highlights; the rest is face
     inner = _box_blur(mask, r=max(1, int((0.014 if big else 0.012) * th)), passes=2)
@@ -182,8 +190,14 @@ class ZoomStyle(RibbonStyle):
         f = depth[i] / (depth[i] - depth[i + 1])
         px, py = pts[i] + (pts[i + 1] - pts[i]) * f
         mx, my = int(px - rect.x) - x0, int(py - rect.y) - y0
-        if 0 <= my < mh and 0 <= mx < mw and mask[my, mx] > 0.5:
-          flares.append((px, py, base[i], strength * self._taper[i]))
+        if not (0 <= my < mh and 0 <= mx < mw):
+          continue
+        # no popping: a flare fades in as the crossing goes deeper into a letter, and as it steepens (a
+        # crossing that has just appeared is a grazing touch, with two crossings born together)
+        steep = min(1.0, abs(depth[i + 1] - depth[i]) * N / 2.5)
+        w = self._inside[my, mx] * steep * steep
+        if w > 0.01:
+          flares.append((px, py, base[i], strength * self._taper[i] * w, t))
 
     # 1. the whole ribbon, straight to the screen, as if the word weren't there
     strip, cols = _join(all_p, all_c)
@@ -244,9 +258,17 @@ class ZoomStyle(RibbonStyle):
     region[self._flat, :3] = np.clip(lit, 0, 255).astype(np.uint8)
     view[...] = region.reshape(mh, mw, 4)
 
-    # 6. flares where a ribbon goes into a letter
+    # 6. flares where a ribbon goes into a letter, smoothed over time
+    dt = 0.05 if self._last_t is None or not 0.0 < t - self._last_t < 0.5 else t - self._last_t
+    self._last_t = t
+    share = 1.0 - math.exp(-dt / AFTERGLOW)
+    self._embers = [e for e in self._embers if 0.0 <= t - e[4] < 4 * AFTERGLOW]
+    self._embers += [(px, py, rgb, a * share, born) for px, py, rgb, a, born in flares]
     n = self._flare.shape[0]
-    for px, py, rgb, a in flares:
+    for px, py, rgb, a, born in self._embers:
+      a *= math.exp(-(t - born) / AFTERGLOW)
+      if a < 0.02:
+        continue
       glow = rl.Color(int(rgb[0]), int(rgb[1]), int(rgb[2]), int(min(255, 150 * a)))
       blit_a8(self._flare, px - n / 2, py - n / 2, n, n, glow)
       hot = rgb + (255 - rgb) * 0.7
