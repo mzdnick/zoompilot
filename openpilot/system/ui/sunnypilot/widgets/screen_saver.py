@@ -13,6 +13,8 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import ScreenSaverStyle, make_style
 from openpilot.system.ui.widgets import Widget
 
+FADE_IN = 1.5  # s from black to full brightness when the saver starts
+
 
 class ScreenSaverSP(Widget):
   """Shown offroad, once the device would otherwise sleep, for ScreenSaverTimeout seconds. DeviceSP
@@ -79,5 +81,11 @@ class ScreenSaverSP(Widget):
   def _render(self, rect: rl.Rectangle):
     rl.clear_background(rl.BLACK)
     if self._style is not None and self._start_time is not None:
-      self._style.draw(rect, time.monotonic() - self._start_time)
+      t = time.monotonic() - self._start_time
+      self._style.draw(rect, t)
+      # fade in from black, so the saver eases on rather than snapping to full brightness
+      if t < FADE_IN:
+        x = t / FADE_IN
+        veil = 1.0 - x * x * (3 - 2 * x)
+        rl.draw_rectangle(int(rect.x), int(rect.y), int(rect.width), int(rect.height), rl.Color(0, 0, 0, int(255 * veil)))
     return -1

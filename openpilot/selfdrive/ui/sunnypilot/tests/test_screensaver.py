@@ -86,6 +86,28 @@ class TestSaverTiming:
   def test_covers_the_screen(self, saver):
     assert saver.covers_screen, "the mici draws the top two widgets; the home screen must not render under it"
 
+  def test_fades_in_from_black(self, params, saver, monkeypatch, gui):
+    import openpilot.system.ui.sunnypilot.widgets.screen_saver as mod
+    params.put("ScreenSaverStyle", int(ScreenSaverStyle.ZOOMPILOT), block=True)
+    clock = [100.0]
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock[0])
+    veils = []
+    monkeypatch.setattr(mod.rl, "draw_rectangle", lambda x, y, w, h, color: veils.append(color.a))
+    saver.initialize()
+    rect = rl.Rectangle(0, 0, gui.width, gui.height)
+    for dt in (0.0, mod.FADE_IN / 2, mod.FADE_IN + 0.1):
+      clock[0] = 100.0 + dt
+      veils.clear()
+      rl.begin_drawing()
+      saver._render(rect)
+      rl.end_drawing()
+      if dt == 0.0:
+        assert veils == [255], "starts black"
+      elif dt < mod.FADE_IN:
+        assert len(veils) == 1 and 60 < veils[0] < 200, "half way, half veiled"
+      else:
+        assert veils == [], "then nothing between the style and the screen"
+
   def test_expires_from_the_clock_without_being_drawn(self, params, saver, monkeypatch):
     import openpilot.system.ui.sunnypilot.widgets.screen_saver as mod
     now = [1000.0]
@@ -209,6 +231,24 @@ class TestDrawing:
     placed = (style._x0, style._y0)
     draw_frames(style, [400.0])
     assert (style._x0, style._y0) == placed, "the word stays still; only the light moves"
+
+  def test_zoom_flares_fade_in_and_out(self, gui, monkeypatch):
+    """a flare never pops on or off between frames: the flares' total strength changes only gradually"""
+    from openpilot.system.ui.sunnypilot.widgets.screensaver_styles import zoom
+    seen = []
+    monkeypatch.setattr(zoom, "blit_a8", lambda mask, x, y, w, h, tint: seen.append(tint.a))
+    style = zoom.ZoomStyle()
+    style._place = (0.0, 0.0)  # the word in the middle: the same flares every run
+    rect = rl.Rectangle(0, 0, gui.width, gui.height)
+    totals = []
+    for i in range(8 * 20):  # the first 8 s, at 20 fps: the end of a sweep, ribbons piercing letters
+      seen.clear()
+      rl.begin_drawing()
+      style.draw(rect, i / 20)
+      rl.end_drawing()
+      totals.append(sum(seen[0::2]))  # the glow of each flare (its hot core follows it)
+    assert max(totals) > 20, "there are flares to check"
+    assert np.abs(np.diff(totals)).max() < 60, "a flare popped on or off"
 
   def test_zoom_sweeps_go_behind_the_word(self, gui):
     """in a sweep the ribbon lies along the word, mostly behind it, so the letters stand out against it"""
