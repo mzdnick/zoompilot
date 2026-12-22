@@ -39,7 +39,7 @@ def test_a_car_without_them_logs_defaults(car_state):
   assert len(t.pressuresKpa) == 0 and len(t.tempsC) == 0 and t.readCount == 0
 
 
-def test_the_mazda_carstate_carries_them_by_platform():
-  # the attribute card reads, by the name it reads it: on the CX-5 2022 only (TPMS_PLATFORMS)
+def test_every_mazda_carstate_carries_them():
+  # the attribute card reads, by the name it reads it
   assert isinstance(car_interface(alpha_long=False).CS.tpms_readings, TpmsReadings)
-  assert car_interface(alpha_long=False, candidate=CAR.MAZDA_CX9_2021).CS.tpms_readings is None
+  assert isinstance(car_interface(alpha_long=False, candidate=CAR.MAZDA_CX9_2021).CS.tpms_readings, TpmsReadings)

@@ -32,7 +32,7 @@ CASES = [
   (state(36, 36, 35, 35), "All four look even", False),
   (state(38, 36, 34, 34), "None are low", False),
   (state(36, 0, 35, 35), "None are low", False),
-  (state(0, 0, 0, 0), "No signal", False),
+  (state(0, 0, 0, 0), "Waiting for the tires", False),
   (state(36, 36, 28, 35), "Rear left is low", True),
   (state(27, 36, 28, 35), "2 tires are low", True),
   (state(36, 36, 28, 35, placed=False), "One tire is low", True),
@@ -68,18 +68,15 @@ def test_a_tap_on_a_swatch_is_stored(params):
   wait_until(lambda: params.get("TireCarColor") == LINE_DRAWING)
 
 
-@pytest.mark.parametrize(("platform", "shown"), [("MAZDA_CX5_2022", True), ("MAZDA_CX9_2021", False)])
-def test_the_panel_sits_between_vehicle_and_developer(params, monkeypatch, platform, shown):
+def test_the_panel_sits_between_vehicle_and_developer_once_the_car_has_sensors(params, monkeypatch):
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings import settings
   from openpilot.selfdrive.ui.ui_state import ui_state
-  monkeypatch.setattr(ui_state, "CP", None)
-  params.put("CarPlatformBundle", {"platform": platform}, block=True)
-  try:
-    order = list(settings.SettingsLayoutSP()._panels)
-  finally:
-    params.remove("CarPlatformBundle")
-  tail = [settings.PanelType.VEHICLE, *([settings.PanelType.TIRES] if shown else []), settings.PanelType.DEVELOPER]
-  assert order[-len(tail):] == tail
+  layout = settings.SettingsLayoutSP()
+  assert list(layout._panels)[-3:] == [settings.PanelType.VEHICLE, settings.PanelType.TIRES, settings.PanelType.DEVELOPER]
+  for shown in (False, True, False):
+    monkeypatch.setattr(ui_state, "tires_page", shown)
+    render(layout, 2160, 1080)
+    assert [i.is_visible for i in layout._nav_items if i.panel_type == settings.PanelType.TIRES] == [shown]
 
 
 @pytest.mark.parametrize("rhd", [False, True])

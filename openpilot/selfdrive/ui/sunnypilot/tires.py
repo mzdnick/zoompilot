@@ -15,7 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 
-from opendbc.sunnypilot.car.mazda.tpms import DID_TO_WHEEL, DIDS, PRESSURE_DIDS, SLOTS, TEMP_DIDS, tpms_platform
+from opendbc.car.vin import is_valid_vin
+from opendbc.sunnypilot.car.mazda.tpms import DID_TO_WHEEL, DIDS, PRESSURE_DIDS, SLOTS, TEMP_DIDS
 
 KPA_TO_PSI = 0.145037738
 # 20% under the 35 psi of the CX-5 2022's 19 in placard, for the 17 in cars' 34 too
@@ -147,11 +148,8 @@ class TireMonitor:
     )
 
 
-def car_reads_tires() -> bool:
-  """The settings entry shows only on a car whose module answers the reads. The platform bundle comes
-  from the fingerprint, so it is there before CarParams is."""
-  from openpilot.selfdrive.ui.ui_state import ui_state
-
-  bundle = ui_state.params.get("CarPlatformBundle") or {}
-  platform = bundle.get("platform") or (ui_state.CP.carFingerprint if ui_state.CP is not None else None)
-  return tpms_platform({"platform": platform})
+def sensor_car(CP) -> str:
+  """Which car TireSensorsCar remembers: its VIN, or the platform when the VIN could not be read."""
+  if CP is None:
+    return ""
+  return CP.carVin if is_valid_vin(CP.carVin) else str(CP.carFingerprint)

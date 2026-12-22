@@ -35,6 +35,8 @@ def status_line(state: TireState) -> tuple[str, rl.Color]:
     return tr("Reading the tires..."), card.LIVE
   if state.stale:
     return tr("Last read {} min ago").format(round(state.age_s / 60)), card.DASH
+  if not state.reading:
+    return tr("Waiting for the tire sensors"), card.DASH
   if not state.placed:
     return tr("Wheel positions not matched yet"), card.LIVE
   silent = [i for i in range(4) if i not in state.reading]

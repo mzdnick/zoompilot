@@ -40,7 +40,7 @@ def headline(state: TireState, metric: bool) -> tuple[str, str, bool]:
   if not state.complete:
     return tr("Reading the tires"), tr("This takes about 10 seconds."), False
   if not state.reading:
-    return tr("No signal"), tr("None of the tire sensors are reporting."), False
+    return tr("Waiting for the tires"), tr("Their sensors start sending once the car is moving."), False
 
   unit = card.pressure_unit(metric)
   if state.low:

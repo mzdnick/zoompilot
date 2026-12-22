@@ -34,6 +34,7 @@ STATES = {
   "old": (state(36, 36, 35, 35, age_s=181.), "Last read 3 min ago"),
   "silent": (state(36, 0, 35, 35), "Front right sensor is silent"),
   "two silent": (state(36, 0, 0, 35), "2 sensors are silent"),
+  "asleep": (state(0, 0, 0, 0, placed=False), "Waiting for the tire sensors"),
   "unmatched": (state(36, 36, 28, 35, placed=False), "Wheel positions not matched yet"),
 }
 
@@ -78,19 +79,28 @@ def test_a_tap_on_a_swatch_is_stored(tires, params):
   wait_until(lambda: params.get("TireCarColor") == LINE_DRAWING)
 
 
-@pytest.mark.parametrize(("platform", "shown"), [("MAZDA_CX5_2022", True), ("MAZDA_CX9_2021", False)])
-def test_the_entry_shows_only_where_the_car_reads(params, monkeypatch, platform, shown):
-  from openpilot.selfdrive.ui.sunnypilot.tires import car_reads_tires
+def test_the_entry_waits_for_a_real_pressure(tires, params, monkeypatch):
+  from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP
   from openpilot.selfdrive.ui.ui_state import ui_state
-  monkeypatch.setattr(ui_state, "CP", None)
-  params.put("CarPlatformBundle", {"platform": platform}, block=True)
-  try:
-    assert car_reads_tires() == shown
-  finally:
-    params.remove("CarPlatformBundle")
-  assert not car_reads_tires()
-  monkeypatch.setattr(ui_state, "CP", SimpleNamespace(carFingerprint=platform))
-  assert car_reads_tires() == shown
+
+  def shown(car):
+    monkeypatch.setattr(ui_state, "CP", car)
+    ui_state._update_tires_page()
+    return [i.is_visible for i in layout._scroller._items if getattr(i, "text", "") == "tires"]
+
+  layout = SettingsLayoutSP()
+  mine = SimpleNamespace(carVin="JM3KFBCM2N0600001", carFingerprint="MAZDA_CX5_2022")
+  other = SimpleNamespace(carVin="0" * 17, carFingerprint="MAZDA_3")
+  params.remove("TireSensorsCar")
+  tires.state = state(0, 0, 0, 0, placed=False)
+  assert shown(mine) == [False]
+  tires.state = state(36, 0, 0, 0, placed=False)
+  assert shown(mine) == [True]
+  tires.state = TireState()
+  assert shown(mine) == [True], "remembered with the car off"
+  assert shown(other) == [False] and shown(None) == [False]
+  tires.state = state(36, 36, 35, 35, placed=False)
+  assert shown(other) == [True], "by platform when there is no VIN"
 
 
 class TestTimer:
