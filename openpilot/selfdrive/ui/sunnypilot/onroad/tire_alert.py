@@ -5,7 +5,7 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 A low tire while driving: a banner that says which one, then a small car in the corner with its
-pressure for as long as it stays low. Display only, with no sound and no part in engagement, and
+pressure for as long as it stays low (on the comma 4 the pressure folds away until it drops again). Display only, with no sound and no part in engagement, and
 every openpilot alert comes first: nothing here draws while one is up, and a banner waits its turn.
 """
 import time
@@ -15,13 +15,14 @@ import raylib_nb as rl
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.ui import UI_BORDER_SIZE
 from openpilot.selfdrive.ui.sunnypilot import tire_card as card
-from openpilot.selfdrive.ui.sunnypilot.tires import LINE_DRAWING, TireState
+from openpilot.selfdrive.ui.sunnypilot.tires import LINE_DRAWING, TireState, psi
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 
 BANNER_S = 6.0
+EXPANDED_S = 10.0
 FADE_RC = 0.1
 # the banner's car on every paint: with no color of its own, the amber tire is the one that shows
 BANNER_CAR = LINE_DRAWING
@@ -34,8 +35,13 @@ class LowTireTimer:
   def __init__(self):
     self.banner = False
     self.corner = False
+    # the comma 4's corner opens with the pressure, folds to the car alone, and opens again each time
+    # the lowest tire loses another psi
+    self.expanded = False
     self._announced: set[int] = set()
     self._left = 0.0
+    self._expanded_left = 0.0
+    self._lowest: int | None = None
     self._last: float | None = None
 
   def update(self, state: TireState, alert_up: bool, now: float) -> None:
@@ -51,10 +57,20 @@ class LowTireTimer:
     elif self.banner:
       self._left -= elapsed  # only time on screen counts
 
-    if not state.low:
+    if state.low:
+      # a new low for as long as it stays low, so a pressure flickering between two numbers opens it once
+      lowest = psi(lowest_kpa(state))
+      if self._lowest is None or lowest < self._lowest or self.banner:
+        self._expanded_left = EXPANDED_S
+      elif self.corner:
+        self._expanded_left -= elapsed
+      self._lowest = lowest if self._lowest is None else min(lowest, self._lowest)
+    else:
       self._left = 0.0
+      self._lowest = None
     self.banner = self._left > 0 and not alert_up
     self.corner = bool(state.low) and not self.banner and not alert_up
+    self.expanded = self._expanded_left > 0
 
 
 def banner_lines(state: TireState, metric: bool) -> tuple[str, str]:
@@ -78,9 +94,11 @@ class TireAlert:
     self._timer = LowTireTimer()
     self._banner_alpha = FirstOrderFilter(0.0, FADE_RC, 1 / gui_app.target_fps)
     self._corner_alpha = FirstOrderFilter(0.0, FADE_RC, 1 / gui_app.target_fps)
+    self._expanded = FirstOrderFilter(1.0, FADE_RC, 1 / gui_app.target_fps)
 
   def update(self, alert_up: bool) -> None:
     self._timer.update(ui_state.tires.state, alert_up, time.monotonic())
+    self._expanded.update(1.0 if self._timer.expanded else 0.0)
     for alpha, on in ((self._banner_alpha, self._timer.banner), (self._corner_alpha, self._timer.corner)):
       alpha.update(1.0 if on else 0.0)
       if alert_up or not ui_state.tires.state.low:
@@ -103,10 +121,10 @@ class TireAlert:
     raise NotImplementedError
 
 
-def draw_glyph(x: float, top: float, height: float, state: TireState, alpha: float) -> None:
+def draw_glyph(x: float, top: float, height: float, state: TireState, alpha: float, body: rl.Color = card.WHITE) -> None:
   """The car small enough for a corner: a silhouette, and the low tires drawn larger than life."""
   glyph = gui_app.texture(f"{card.ASSETS}/glyph.png", round(card.car_width(height)), round(height))
-  rl.draw_texture_ex(glyph, rl.Vector2(round(x), round(top)), 0.0, 1.0, card.faded(card.WHITE, 0.92 * alpha))
+  rl.draw_texture_ex(glyph, rl.Vector2(round(x), round(top)), 0.0, 1.0, card.faded(body, 0.92 * alpha))
   k = height / card.FRAME_H
   for i in range(4):
     low = state.placed and i in state.low
@@ -127,10 +145,16 @@ class TireAlertMici(TireAlert):
     bold, semi = gui_app.font(FontWeight.BOLD), gui_app.font(FontWeight.SEMI_BOLD)
     value = card.value_text(lowest_kpa(state), metric)
     glyph_w = card.car_width(self.GLYPH_H)
-    w = 12 + glyph_w + 9 + measure_text_cached(bold, value, 36).x + 12
+    expanded = self._expanded.x
+    w = 12 + glyph_w + 12 + (9 + measure_text_cached(bold, value, 36).x) * expanded
     x, y = rect.x + rect.width - self.RIGHT - w, rect.y + self.PILL_TOP
     rl.draw_rectangle_rounded(rl.Rectangle(x, y, w, self.PILL_H), 0.5, 10, rl.Color(0, 0, 0, round(166 * alpha)))
-    draw_glyph(x + 12, y + (self.PILL_H - self.GLYPH_H) / 2, self.GLYPH_H, state, alpha)
+    # folded, the car alone has to say something is low: with no wheel to name, all of it turns amber
+    body = card.WHITE if state.placed or expanded > 0.5 else card.AMBER
+    draw_glyph(x + 12, y + (self.PILL_H - self.GLYPH_H) / 2, self.GLYPH_H, state, alpha, body)
+    alpha *= max(0.0, 2 * expanded - 1)  # gone before the pill closes over it
+    if alpha <= 0.01:
+      return
     tx = x + 12 + glyph_w + 9
     card.draw_text(bold, value, tx, y + 21, 36, card.faded(card.AMBER, alpha))
     card.draw_text(semi, card.pressure_unit(metric), tx + 1, y + 46, 15, card.faded(card.WHITE, 0.9 * alpha))

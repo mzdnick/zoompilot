@@ -133,6 +133,27 @@ class TestTimer:
     assert self.run(self.timer, low, 2) == (True, False)
     assert self.run(self.timer, low, 2) == (False, True)
 
+  def test_the_pressure_folds_away_and_comes_back_when_it_drops(self):
+    def after(pressure, seconds, **kw):
+      self.run(self.timer, state(35, 35, pressure, 35), seconds, **kw)
+      return self.timer.corner, self.timer.expanded
+
+    after(28, 6)
+    assert after(28, 9) == (True, True)
+    assert after(28, 2) == (True, False)
+    assert after(27, 1) == (True, True), "one psi down opens it"
+    assert after(27, 11) == (True, False)
+    assert after(28, 1) == (True, False) and after(27, 1) == (True, False), "flickering between two does not"
+    assert after(26, 5, alert_up=True)[0] is False
+    assert after(26, 9) == (True, True), "a drop behind an alert still gets its time"
+    assert after(26, 2) == (True, False)
+
+  def test_it_starts_over_once_filled(self):
+    self.run(self.timer, state(35, 35, 26, 35), 20)
+    self.run(self.timer, state(35, 35, 35, 35), 1)
+    self.run(self.timer, state(35, 35, 28, 35), 1)
+    assert self.timer.corner and self.timer.expanded
+
   def test_the_next_drive_announces_again(self):
     self.run(self.timer, state(35, 35, 28, 35), 7)
     self.run(self.timer, TireState(), 1)
