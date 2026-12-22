@@ -57,8 +57,8 @@ class LowTireTimer:
     self.corner = bool(state.low) and not self.banner and not alert_up
 
 
-def banner_lines(state: TireState, metric: bool) -> tuple[str, str, str]:
-  """The title, the low pressure, and what the others read."""
+def banner_lines(state: TireState, metric: bool) -> tuple[str, str]:
+  """The title and the low pressure."""
   if len(state.low) > 1:
     title = tr("{} tires are low").format(len(state.low))
   elif state.placed:
@@ -66,12 +66,7 @@ def banner_lines(state: TireState, metric: bool) -> tuple[str, str, str]:
   else:
     title = tr("One tire is low")
   unit = card.pressure_unit(metric)
-  value = f"{card.value_text(lowest_kpa(state), metric)} {unit}"
-  others = sorted(state.pressures_kpa[i] for i in state.reading if i not in state.low)
-  if not others:
-    return title, value, ""
-  low, high = card.value_text(others[0], metric), card.value_text(others[-1], metric)
-  return title, value, tr("others {}").format(low if low == high else f"{low}–{high}")
+  return title, f"{card.value_text(lowest_kpa(state), metric)} {unit}"
 
 
 def lowest_kpa(state: TireState) -> float:
@@ -154,7 +149,7 @@ class TireAlertMici(TireAlert):
     rl.draw_rectangle_gradient_h(car_x - edge, y, edge, h, clear, shade)
     rl.draw_rectangle(car_x, y, x + w - car_x, h, shade)
 
-    title, value, others = banner_lines(state, ui_state.is_metric)
+    title, value = banner_lines(state, ui_state.is_metric)
     # "rear left tire" / "is low": a comma 4 alert is lower case and breaks where it reads
     words = title.lower().split()
     cut = max(1, len(words) - 2)
@@ -163,7 +158,7 @@ class TireAlertMici(TireAlert):
     card.draw_text(display, " ".join(words[:cut]), rect.x + 20, rect.y + 44, 50, white)
     card.draw_text(display, " ".join(words[cut:]), rect.x + 20, rect.y + 95, 50, white)
     shown = card.draw_text(display, value, rect.x + 22, rect.y + 148, 30, card.faded(card.AMBER, alpha))
-    card.draw_text(roman, others, rect.x + 22 + shown + 10, rect.y + 148, 28, card.faded(card.WHITE, 0.75 * alpha))
+    card.draw_text(roman, tr(", inflate soon"), rect.x + 22 + shown, rect.y + 148, 28, card.faded(card.WHITE, 0.75 * alpha))
 
     card.draw_car(car_x, rect.y + 16, height, BANNER_CAR, card.tire_colors(state), alpha)
 
@@ -209,13 +204,12 @@ class TireAlertTizi(TireAlert):
     card.draw_car(box.x + 80, box.y + (self.BANNER_H - self.BANNER_CAR_H) / 2, self.BANNER_CAR_H, BANNER_CAR,
                   card.tire_colors(state), alpha)
 
-    title, value, others = banner_lines(state, ui_state.is_metric)
+    title, value = banner_lines(state, ui_state.is_metric)
     bold, regular = gui_app.font(FontWeight.BOLD), gui_app.font(FontWeight.NORMAL)
     cx = box.x + box.width / 2
     card.draw_text(bold, title, cx, box.y + 98, 88, card.faded(card.WHITE, alpha), 0.5)
-    text = f", {others}" if others else ""
-    value_w, others_w = measure_text_cached(bold, value, 66).x, measure_text_cached(regular, text, 66).x if text else 0.0
-    x = cx - (value_w + others_w) / 2
+    text = tr(", inflate tires soon") if len(state.low) > 1 else tr(", inflate tire soon")
+    value_w = measure_text_cached(bold, value, 66).x
+    x = cx - (value_w + measure_text_cached(regular, text, 66).x) / 2
     card.draw_text(bold, value, x, box.y + 196, 66, card.faded(card.AMBER, alpha))
-    if text:
-      card.draw_text(regular, text, x + value_w, box.y + 196, 66, card.faded(card.WHITE, alpha))
+    card.draw_text(regular, text, x + value_w, box.y + 196, 66, card.faded(card.WHITE, alpha))

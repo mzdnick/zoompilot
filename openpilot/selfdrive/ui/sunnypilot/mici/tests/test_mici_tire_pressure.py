@@ -140,10 +140,10 @@ class TestTimer:
 
 
 @pytest.mark.parametrize(("s", "lines"), [
-  (state(36, 36, 28, 35), ("Rear left tire is low", "28 psi", "others 35–36")),
-  (state(36, 36, 28, 35, placed=False), ("One tire is low", "28 psi", "others 35–36")),
-  (state(27, 36, 28, 36), ("2 tires are low", "27 psi", "others 36")),
-  (state(27, 27, 27, 27), ("4 tires are low", "27 psi", "")),
+  (state(36, 36, 28, 35), ("Rear left tire is low", "28 psi")),
+  (state(36, 36, 28, 35, placed=False), ("One tire is low", "28 psi")),
+  (state(27, 36, 28, 36), ("2 tires are low", "27 psi")),
+  (state(27, 27, 27, 27), ("4 tires are low", "27 psi")),
 ])
 def test_banner_words(gui, s, lines):
   from openpilot.selfdrive.ui.sunnypilot.onroad.tire_alert import banner_lines
@@ -171,6 +171,9 @@ def test_a_banner_title_clears_the_car(gui):
   car_left = 464 - 14 - tire_card.car_width(196)
   widest = max(measure_text_cached(gui_app.font(FontWeight.DISPLAY), f"{n.lower()} tire", 50).x for n in tire_card.WHEEL_NAMES)
   assert 20 + widest < car_left
+  # the line under it, at its widest in kPa
+  pressure = measure_text_cached(gui_app.font(FontWeight.DISPLAY), "193 kPa", 30).x
+  assert 22 + pressure + measure_text_cached(gui_app.font(FontWeight.ROMAN), ", inflate soon", 28).x < car_left
 
 
 def test_the_status_line_and_the_car_share_the_height(gui):
