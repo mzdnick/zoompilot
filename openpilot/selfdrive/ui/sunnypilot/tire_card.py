@@ -162,6 +162,11 @@ def draw_swatch(i: int, cx: float, cy: float, radius: float, selected: bool) -> 
     rl.draw_ring(center, radius * 1.14, radius * 1.26, 0, 360, 64, WHITE)
 
 
+# The order the swatches are shown in, as indices into CAR_COLORS: black, the grays and white, then red,
+# the blues and the line drawing. Apart from that list's own order, which TireCarColor stores.
+SWATCH_ORDER = (5, 0, 2, 3, 4, 1, 6, 7, 8)
+
+
 class SwatchGrid:
   """The nine car colors in rows. Each swatch takes touches over its whole cell."""
 
@@ -170,7 +175,7 @@ class SwatchGrid:
     self._x = self._y = 0.0
 
   def cell(self, i: int) -> rl.Rectangle:
-    row, column = divmod(i, self.columns)
+    row, column = divmod(SWATCH_ORDER.index(i), self.columns)
     return rl.Rectangle(self._x + column * self.cell_w, self._y + row * self.cell_h, self.cell_w, self.cell_h)
 
   def draw(self, x: float, y: float, selected: int) -> None:
