@@ -1,5 +1,6 @@
 import os
 import threading
+import time
 import logging
 import json
 from pathlib import Path
@@ -163,19 +164,23 @@ class TestUploader(UploaderTestCase):
     upload_candidates = {candidate[2] for candidate in uploader.list_upload_files(metered=False)}
     assert upload_candidates.isdisjoint(map(str, f_paths)), "Uploaded file selected again"
 
-  def test_clear_locks_on_startup(self, mocker):
+  def test_clear_locks(self):
     f_paths = self.gen_files(lock=True, boot=False)
-    locks_cleared = threading.Event()
+    clear_locks(Paths.log_root())
 
-    def clear_locks_and_signal(root):
-      clear_locks(root)
-      locks_cleared.set()
+    for f_path in f_paths:
+      assert f_path.is_file(), "Log file removed with its lock"
+      assert not f_path.with_suffix(f_path.suffix + ".lock").exists(), "File lock not cleared"
 
-    mocker.patch("openpilot.system.loggerd.uploader.clear_locks", side_effect=clear_locks_and_signal)
+  def test_clear_locks_no_log_root(self):
+    clear_locks(str(Path(Paths.log_root()) / "missing"))
+
+  def test_locks_kept_on_startup(self):
+    # the uploader can start mid-drive, when the locks are loggerd's
+    f_paths = self.gen_files(lock=True, boot=False)
     self.start_thread()
-    assert locks_cleared.wait(timeout=1), "Uploader did not clear locks on startup"
+    time.sleep(0.5)
     self.join_thread()
 
     for f_path in f_paths:
-      lock_path = f_path.with_suffix(f_path.suffix + ".lock")
-      assert not lock_path.is_file(), "File lock not cleared on startup"
+      assert f_path.with_suffix(f_path.suffix + ".lock").is_file(), "Live lock cleared by the uploader"

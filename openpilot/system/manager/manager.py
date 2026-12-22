@@ -12,6 +12,7 @@ from openpilot.sunnypilot.common.ignition import get_ignition_state
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE, PC
+from openpilot.system.loggerd.uploader import clear_locks
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
@@ -127,6 +128,10 @@ def manager_thread() -> None:
   cloudlog.info({"environ": os.environ})
 
   params = Params()
+
+  # nothing is logging yet, so any lock is from a power loss. not left to the uploaders: they may never
+  # run (unregistered device), or start mid-drive and unlock the segment being written
+  clear_locks(Paths.log_root())
 
   ignore: list[str] = []
   if params.get("DongleId") in (None, UNREGISTERED_DONGLE_ID):
