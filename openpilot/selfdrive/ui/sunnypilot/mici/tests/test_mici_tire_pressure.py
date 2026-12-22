@@ -161,10 +161,10 @@ class TestTimer:
 
 
 @pytest.mark.parametrize(("s", "lines"), [
-  (state(36, 36, 28, 35), ("Rear left tire is low", "28 psi")),
-  (state(36, 36, 28, 35, placed=False), ("One tire is low", "28 psi")),
-  (state(27, 36, 28, 36), ("2 tires are low", "27 psi")),
-  (state(27, 27, 27, 27), ("4 tires are low", "27 psi")),
+  (state(36, 36, 28, 35), (("", "Rear left", " tire is low"), "28 psi")),
+  (state(36, 36, 28, 35, placed=False), (("", "One tire", " is low"), "28 psi")),
+  (state(27, 36, 28, 36), (("", "2 tires", " are low"), "27 psi")),
+  (state(27, 27, 27, 27), (("", "4 tires", " are low"), "27 psi")),
 ])
 def test_banner_words(gui, s, lines):
   from openpilot.selfdrive.ui.sunnypilot.onroad.tire_alert import banner_lines
