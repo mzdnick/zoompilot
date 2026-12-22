@@ -20,9 +20,11 @@ from openpilot.selfdrive.ui.sunnypilot.layouts.settings.network import NetworkUI
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.osm import OSMLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.software import SoftwareLayoutSP
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.steering import SteeringLayout
+from openpilot.selfdrive.ui.sunnypilot.layouts.settings.tire_pressure import TirePressureLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.trips import TripsLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.vehicle import VehicleLayout
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.visuals import VisualsLayout
+from openpilot.selfdrive.ui.sunnypilot.tires import car_reads_tires
 from openpilot.system.ui.lib.application import gui_app, MousePos
 from openpilot.system.ui.lib.multilang import tr_noop
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -49,6 +51,7 @@ PanelType = IntEnum(
     "NAVIGATION",
     "TRIPS",
     "VEHICLE",
+    "TIRES",
   ],
   start=0,
 )
@@ -126,6 +129,11 @@ class SettingsLayoutSP(OP.SettingsLayout):
       PanelType.VEHICLE: PanelInfo(tr_noop("Vehicle"), VehicleLayout(), icon="../../sunnypilot/selfdrive/assets/offroad/icon_vehicle.png"),
       PanelType.DEVELOPER: PanelInfo(tr_noop("Developer"), DeveloperLayoutSP(), icon="icons/shell.png"),
     }
+    if car_reads_tires():
+      # after Vehicle, so Developer stays last
+      developer = self._panels.pop(PanelType.DEVELOPER)
+      self._panels[PanelType.TIRES] = PanelInfo(tr_noop("Tires"), TirePressureLayout(), icon="icons_mici/wheel.png")
+      self._panels[PanelType.DEVELOPER] = developer
 
   def set_current_panel(self, panel_type):
     # zoompilot: Firehose is a page inside Cloud; the home screen's Firehose prompt still opens it
