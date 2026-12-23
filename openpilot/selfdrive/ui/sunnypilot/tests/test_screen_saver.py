@@ -9,7 +9,7 @@ import pytest
 import raylib_nb as rl
 
 from openpilot.system.ui.sunnypilot.widgets import screen_saver
-from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import CELLS, HUE_HOLD, HUE_TRAVEL, LogoRibbon, _shrink, strip_at
+from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import CELLS, DEPTH, HUE_HOLD, HUE_TRAVEL, LogoRibbon, _shrink, strip_at
 
 SCREENS = pytest.mark.parametrize("size", [(536, 240), (2160, 1080)], ids=["mici", "tizi"])
 
@@ -75,6 +75,8 @@ class TestLogoRibbon:
     _run(slow, 20, dt=0.5)  # the longest step the saver takes
     _run(fast, 20, dt=1 / 60)
     np.testing.assert_allclose(slow.lit, fast.lit, atol=.05)
+    np.testing.assert_allclose(slow.paint, fast.paint, atol=.08)
+    np.testing.assert_allclose(slow.floats, fast.floats, atol=.02)
 
   def test_swing_does_not_depend_on_the_frame_rate(self):
     slow, fast = LogoRibbon(536, 240), LogoRibbon(536, 240)
@@ -105,13 +107,16 @@ class TestLogoRibbon:
     picture = LogoRibbon(*size)
     t = _run(picture, 22)
     over = int(np.argmin(_gap(picture, t)))
-    left, right = picture.logo_left, picture.logo_left + picture.logo_w
+    picture.sway[:] = 0
 
     def own_light(depth: float) -> float:
-      """how much of a tile's own light shows, with the logo floating at this depth"""
-      picture.depth = depth
+      """how much of a tile's own light shows, with it floating at this depth"""
+      picture.floats[over] = depth
       light = picture._draw_ribbon(t + picture.start)
-      shares.append(light.front.sum() / light.total[:, left:right].sum() / 2)
+      left, top = picture.box_at[over]
+      box = light.front[over * picture.box:(over + 1) * picture.box]
+      n = picture.box // 4  # the middle of the box, which is all on the screen
+      shares.append(box[n:-n, n:-n].sum() / light.total[top + n:top + 3 * n, left + n:left + 3 * n].sum())
       small = _shrink(light.total, 4)
       seen = []
       for lit in (0, 1):
@@ -125,6 +130,47 @@ class TestLogoRibbon:
     shares: list[float] = []
     assert own_light(-2.0) < .5 * own_light(2.0)
     np.testing.assert_allclose(shares, [1, 0], atol=.02)
+
+  def test_tiles_wander_through_the_ribbon(self):
+    """every tile changes depth, smoothly and within reach, and some do it while they are lit"""
+    picture = LogoRibbon(536, 240)
+    t, last, seen, lit_travel = 0.0, picture.floats.copy(), [], np.zeros(8)
+    for _ in range(2400):
+      t = _run(picture, .05, t=t)
+      moved = np.abs(picture.floats - last)
+      assert moved.max() < .01 and np.abs(picture.floats).max() < DEPTH * 1.05
+      lit_travel += moved * (picture.lit.mean(axis=(1, 2)) > .3)
+      last = picture.floats.copy()
+      seen.append(last)
+    assert (np.ptp(seen, axis=0) > DEPTH).all()
+    assert lit_travel.max() > DEPTH
+
+  def test_tile_that_goes_dark_leaves_for_another_depth(self):
+    picture = LogoRibbon(536, 240)
+    picture._stays[:] = 100
+    before = picture._float_to.copy()
+    picture.lit[3] = 1
+    picture._wander(.02)
+    np.testing.assert_array_equal(picture._float_to, before)
+    picture.lit[3] = 0
+    picture._wander(.02)
+    changed = np.abs(picture._float_to - before)
+    assert changed[3] > .5 * DEPTH and not np.delete(changed, 3).any()
+
+  def test_paint_slides_off_and_wells_back(self):
+    picture = LogoRibbon(536, 240)
+    touch = np.zeros((8, CELLS, CELLS))
+    touch[0, :5] = 1  # the ribbon covers the top half of one tile
+    for _ in range(1000):
+      picture._carry(touch, .02)
+    top = picture.paint[0, 2]
+    assert (np.diff(top) > 0).all(), "clear where the ribbon comes in, painted where it leaves"
+    assert top[0] < .15 and top[-1] > .3
+    np.testing.assert_allclose(picture.paint[0, 5:], 1)
+    np.testing.assert_allclose(picture.paint[1:], 1)
+    for _ in range(2000):
+      picture._carry(touch * 0, .02)
+    assert picture.paint.min() > .95
 
   def test_paint_never_jumps(self):
     """not even when the strip turns edge-on at a tile and shows its other side"""
