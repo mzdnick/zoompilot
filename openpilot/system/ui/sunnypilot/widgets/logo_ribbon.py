@@ -5,7 +5,8 @@ This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 
 The screen saver's picture: a ribbon of light drifting through the zoompilot logo, whose tiles glow in
-their own paint where the ribbon touches them.
+their own paint where the ribbon touches them. The tiles float at two depths and the ribbon runs between
+them, in front of some and behind others. They swing when it brushes past, and it carries off their paint.
 
 The ribbon is a strip in space that slowly turns, drawn as threads running along it. Every thread lays
 down the same light per length, so where the strip turns edge-on its threads crowd together and the fold
@@ -40,7 +41,7 @@ TILES = np.array([(0, 0), (114, 0), (228, 0), (152, 114), (76, 228), (0, 342), (
 SLANT = 0.17633                   # tan 10 degrees
 LOGO_CENTER = np.array((164, 221), np.float32)
 LOGO_HEIGHT = 0.70                # of the screen
-MARGIN = 12                       # room around a tile's sprite for it to lean into
+MARGIN = 24                       # room around a tile's sprite for it to lean into
 # each tile's paint lit from within: through the body, and at the core. The dark paints are lifted so they still read
 PAINT = np.array([
   [(.50, .48, .44), (.98, .95, .88)], [(.012, .050, .200), (.05, .17, .62)], [(.42, .006, .014), (1.0, .045, .06)],
@@ -50,6 +51,19 @@ PAINT = np.array([
 CELLS = 10
 WARM_RATE, COOL_RATE = 2.4, 0.38  # per s
 SPREAD = 0.07                     # tile widths squared per s
+
+# ***** how they act on each other *****
+NEARER = np.array((1, -1, 1, -1, 1, -1, 1, -1))  # the tiles float at two depths: in front of the logo's middle, or behind it
+DEPTH = 0.11                      # by this much
+DYE_FADE = 3.2                    # how fast paint fades along the strip
+# the paint the ribbon carries off from each tile
+DYES = np.array([(1., .97, .90), (.10, .28, 1.), (1., .05, .07), (.45, .62, .76),
+                 (.62, .62, .66), (.16, .50, 1.), (.34, .36, .50), (.80, .84, .90)], np.float32)
+
+TABLE, TABLE_REACH = 512, 80      # a tile's surface is looked up on a grid this fine, this many logo units each way
+# the windows its gloss reflects: direction, tightness, brightness
+WINDOWS = [(np.array(v, np.float32) / np.linalg.norm(v).astype(np.float32), tight, bright)
+           for v, tight, bright in (((-.42, .70, .72), 34, 1.5), ((.60, -.55, .70), 20, .30))]
 
 
 def _smoothstep(a: float, b: float, x):
@@ -159,13 +173,21 @@ def _grow(a: np.ndarray, n: int) -> np.ndarray:
   return a
 
 
+class Light(NamedTuple):
+  """the ribbon's light on maps the size of the light map"""
+  total: np.ndarray    # all of it
+  front: np.ndarray    # 2 x map, only as wide as the logo: what is nearer than the near tiles, and than the far ones
+  cut: np.ndarray      # the same, where it cuts through each of those two depths
+  dyed: np.ndarray     # 5 x small map: all of it again, how much has taken on paint, and that part's red, green and blue
+
+
 class LogoRibbon:
   def __init__(self, width: int, height: int, seed_time: float = 0.0):
     self.width, self.height = width, height
     self.start = seed_time              # where in its endless drift the ribbon begins
     self.big = width > 1000
-    # The light map. On the big screen it is drawn at half size, which its glow hides
-    self.step = 2 if self.big else 1
+    # The light map. On the big screen it is drawn at a third the size, which its glow hides
+    self.step = 3 if self.big else 1
     self.w, self.h = width // self.step, height // self.step
     self.s = np.linspace(0, 1, NODES)
     # loose threads, over a silk of fine ones packed too close to tell apart
@@ -190,8 +212,14 @@ class LogoRibbon:
     self.soaked = np.zeros((8, CELLS, CELLS))  # light taken in, rows down and columns across
     self.lit = np.zeros((8, CELLS, CELLS))     # what shows of it, a moment behind
     self._touch = np.zeros((8, CELLS, CELLS))
-    self.tilt = np.zeros((8, 2))
     self.at = np.zeros(2)
+    self.depth = float(strip_at(self.start, np.array([.5])).center[0, 2])  # where the logo floats: it keeps to the ribbon's middle
+    self.swing = np.zeros((8, 2))              # how far each tile has been pushed, across and up, and how fast it is going
+    self._swing_speed = np.zeros((8, 2))
+    self._push: np.ndarray | None = None
+    self._last_height: np.ndarray | None = None
+    self.dye = np.zeros(8)                     # how much paint the ribbon is taking from each tile
+    self.dye_at = np.zeros((8, 3))             # and where: along the strip, across it, and how wide a band
 
   # ***** color *****
 
@@ -202,9 +230,9 @@ class LogoRibbon:
     for k in np.linspace(0, 1, HUE_STEPS):
       strip, fold = self._hue_at(k)
       mixed.append((strip * (1 - heat) + fold * heat) * (1 + 1.1 * k * (1 - k)))  # brightest where they meet
-    self.linear = (np.array(mixed) * self.light[:, None]).astype(np.float32)     # hue steps x levels x rgb
+    self.linear = (np.array(mixed) * self.light[:, None]).astype(np.float32).reshape(-1, 3)  # hue steps * levels x rgb
     rgb = np.rint(255 * _tone(self.linear)).astype(np.uint32)
-    self.colors = (rgb[..., 0] | rgb[..., 1] << 8 | rgb[..., 2] << 16 | 255 << 24).reshape(-1)
+    self.colors = rgb[:, 0] | rgb[:, 1] << 8 | rgb[:, 2] << 16 | 255 << 24
 
   def _hue_at(self, k: float) -> np.ndarray:
     """this hue, k of the way to the next"""
@@ -217,8 +245,21 @@ class LogoRibbon:
 
   # ***** ribbon *****
 
-  def _draw_threads(self, threads: Threads, strip: Strip, t: float, step: int) -> np.ndarray:
-    """the light of every thread, added up on a map 1/step the size of the light map"""
+  def _dye(self, threads: Threads) -> np.ndarray | None:
+    """the paint each thread carries at each node: how much, and its color times that. It is picked up at a tile and fades downstream"""
+    if not (on := np.flatnonzero(self.dye > .01)).size:
+      return None
+    along = self.s - self.dye_at[on, :1]
+    along = self.dye[on, None] * _smoothstep(-.012, .03, along) * np.exp(-DYE_FADE * np.maximum(along, 0))
+    across = np.exp(-((threads.u - self.dye_at[on, 1:2]) / self.dye_at[on, 2:]) ** 4)
+    each = across[:, :, None] * along[:, None]                                    # tiles x threads x nodes
+    amount = each.sum(axis=0)
+    color = np.tensordot(DYES[on].T, each, 1) / np.maximum(amount, 1e-4)
+    amount = .88 * np.minimum(amount, 1)
+    return np.concatenate([amount[None], color * amount * 1.3])
+
+  def _draw_threads(self, threads: Threads, strip: Strip, t: float, step: int) -> Light:
+    """the light of every thread, added up on maps 1/step the size of the light map"""
     w, h, c = self.w // step, self.h // step, threads.c
     bend = 4 * c * c - .35
     x, y, z = (strip.center[:, i] + strip.across[:, i] * c + strip.curl[:, i] * bend for i in range(3))
@@ -233,9 +274,9 @@ class LogoRibbon:
     light *= np.minimum(STRIP_WIDTH * h / np.maximum(apart, 1e-3), 6.5) ** .12
     light *= 1 + .55 * threads.uneven * _smoothstep(.35, .95, threads.count / np.maximum(apart * step, 1e-3))
 
-    # Walk each thread a column at a time, or in finer steps where it is steep
-    cols, rows, amounts = [], [], []
-    columns = np.arange(w)
+    # Walk each thread a column at a time, noting where along it that is
+    cols, places = [], []
+    columns, nodes = np.arange(w), np.arange(NODES, dtype=np.float64)
     for i in range(len(x)):
       turns = np.flatnonzero(np.diff(np.signbit(dx[i]))) + 1      # it doubles back where the strip turns away
       for a, b in zip([0, *turns], [*turns, NODES], strict=True):
@@ -244,54 +285,94 @@ class LogoRibbon:
         run = slice(a, b) if x[i, b - 1] > x[i, a] else slice(b - 1, a - 1 if a else None, -1)
         px = x[i, run]
         lo, hi = max(0, math.ceil(px[0])), min(w, math.floor(px[-1]) + 1)
-        if hi <= lo:
-          continue
-        cx = columns[lo:hi]
-        cols.append(cx)
-        rows.append(np.interp(cx, px, y[i, run]))
-        amounts.append(np.interp(cx, px, light[i, run]))
-    col, row, amount = np.concatenate(cols), np.concatenate(rows).astype(np.float32), np.concatenate(amounts).astype(np.float32)
+        if hi > lo:
+          cols.append(columns[lo:hi])
+          places.append(i * NODES + np.interp(cols[-1], px, nodes[run]))
+    col, place = np.concatenate(cols), np.concatenate(places)
+    node = place.astype(np.intp)
+    node -= node % NODES == NODES - 1                                             # the last node has none after it
+    part = (place - node).astype(np.float32)
 
-    # each step covers the rows up to its neighbors' halfway points
+    def at_place(a: np.ndarray) -> np.ndarray:
+      a = a.reshape(-1)
+      return (a.take(node) * (1 - part) + a.take(node + 1) * part).astype(np.float32)
+
+    row, amount = at_place(y), at_place(light)
+    values = [at_place(z) - self.depth]
+    if (dye := self._dye(threads)) is not None:
+      values += [at_place(d) for d in dye]
+
+    # Each step covers the rows up to its neighbors' halfway points, in finer steps where the thread is steep
     rise = np.zeros_like(row)
     joined = np.diff(col) == 1
     rise[:-1] = np.where(joined, np.diff(row), 0)
     rise[1:] = np.where(joined, np.where(rise[1:] == 0, np.diff(row), rise[1:]), rise[1:])
     amount *= np.sqrt(1 + rise * rise)
     parts = np.clip(np.ceil(np.abs(rise)), 1, 40).astype(np.int32)
-    if (steep := parts > 1).any():
-      n = parts[steep]
-      ends = np.cumsum(n)
-      j = np.arange(ends[-1]) - np.repeat(ends - n, n)
-      n_ = np.repeat(n, n)
-      col = np.concatenate([col[~steep], np.repeat(col[steep], n)])
-      row = np.concatenate([row[~steep], np.repeat(row[steep], n) + np.repeat(rise[steep], n) * ((j + .5) / n_ - .5)]).astype(np.float32)
-      amount = np.concatenate([amount[~steep], np.repeat(amount[steep], n) / n_]).astype(np.float32)
+    if (parts > 1).any():
+      ends = np.cumsum(parts)
+      j = np.arange(ends[-1]) - np.repeat(ends - parts, parts)
+      n = np.repeat(parts, parts)
+      row = (np.repeat(row, parts) + np.repeat(rise, parts) * ((j + .5) / n - .5)).astype(np.float32)
+      amount = np.repeat(amount, parts) / n.astype(np.float32)
+      col = np.repeat(col, parts)
+      values = [np.repeat(v, parts) for v in values]
 
-    seen = (row > 0) & (row < h - 1)
+    seen = np.flatnonzero((row > 0) & (row < h - 1))
     col, row, amount = col[seen], row[seen], amount[seen]
-    top = row.astype(np.int32)
-    below = amount * (row - top)
-    at = top * w + col
-    size = w * h
-    out = np.bincount(at, amount - below, size) + np.bincount(at + w, below, size)
-    return out.astype(np.float32).reshape(h, w)
+    top = row.astype(np.intp)
+    low = row - top.astype(np.float32)
+
+    def add_up(at: np.ndarray, low: np.ndarray, amount: np.ndarray, w: int) -> np.ndarray:
+      below = amount * low
+      out = np.bincount(at, amount - below, w * h) + np.bincount(at + w, below, w * h)
+      return out.astype(np.float32).reshape(h, w)
+
+    # by depth, only around the logo
+    left, logo_w = self.logo_left // step, self.logo_w // step
+    by_logo = np.flatnonzero((col >= left) & (col < left + logo_w))
+    lights, depth = amount[by_logo], values[0][seen][by_logo]
+    at, low_there = top[by_logo] * logo_w + col[by_logo] - left, low[by_logo]
+    front, cut = [], []
+    for plane in (DEPTH, -DEPTH):
+      front.append(add_up(at, low_there, lights * _smoothstep(-.03, .03, depth - plane), logo_w))
+      cut.append(add_up(at, low_there, lights * np.exp(-((depth - plane) / .016) ** 2), logo_w))
+
+    n = 4 // step
+    dyed = np.zeros((5, self.h // 4, self.w // 4), np.float32)
+    if dye is not None:
+      at_small, small = row.astype(np.intp) // n * (w // n) + col // n, dyed[0].size
+      for i in range(5):
+        dyed[i] = np.bincount(at_small, amount * values[i][seen] if i else amount, small).reshape(dyed[0].shape) / (n * n)
+    return Light(add_up(top * w + col, low, amount, w), np.array(front), np.array(cut), dyed)
+
+  def _draw_ribbon(self, t: float) -> Light:
+    strip = strip_at(t, self.s)
+    loose, silk = self._draw_threads(self.threads, strip, t, 1), self._draw_threads(self.silk, strip, t, 2)
+    k = .14 if self.big else .25
+
+    def together(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+      return _soften(a, k) + _grow(_soften(b, .25), 2)
+
+    total = together(loose.total, silk.total)
+    fades = 1 / (1 + total / LIGHT_MAX)
+    by_logo = fades[:, self.logo_left:self.logo_left + self.logo_w]
+    front, cut = (np.array([together(a, b) * by_logo for a, b in zip(m, n, strict=True)])
+                  for m, n in ((loose.front, silk.front), (loose.cut, silk.cut)))
+    return Light(total * fades, front, cut, loose.dyed + silk.dyed)
+
+  def _paint_share(self, light: Light) -> np.ndarray | None:
+    """how much of the light around each spot is dyed, and that part's color, on the small map"""
+    if not light.dyed[1].any():
+      return None
+    everything, *dyed = (_soften(d, .25) + .3 * self.near(d) + .3 * self.far(d) for d in light.dyed)  # the glow around the ribbon is dyed like it
+    return np.array(dyed) / (everything + 1e-4)
 
   # ***** logo *****
 
   def _make_tiles(self) -> None:
-    """what never changes about a tile, on a grid a little larger than it"""
+    """what never changes about a tile: its surface, looked up by place on it, however it is turned"""
     self.unit = LOGO_HEIGHT * self.height / 442                                   # screen px per logo unit
-    # Faces are smooth, so they are shaded on the light map's grid; edges are drawn at full size
-    half = np.array((50 + SLANT * 50 + MARGIN, 50 + MARGIN))
-    self.face_w, self.face_h = (int(2 * math.ceil(v * self.unit / self.step / 2)) for v in half * 2)
-
-    def grid(step: int):  # logo units from the tile's middle, y down
-      w, h = self.face_w * self.step // step, self.face_h * self.step // step
-      return np.meshgrid((np.arange(w) + .5 - w / 2) * step / self.unit, (np.arange(h) + .5 - h / 2) * step / self.unit)
-
-    ox, oy = grid(self.step)
-    qx = ox + oy * SLANT
 
     def edge(x, y):  # distance out from the tile's edge
       ax, ay = np.abs(x) - 32, np.abs(y) - 32
@@ -300,48 +381,46 @@ class LogoRibbon:
     def dome(x, y):
       return np.maximum((1 - x ** 4) * (1 - y ** 4), 0) ** .62
 
-    d = edge(qx, oy)
-    zx, zy, e = np.clip(qx / 50.5, -1, 1), np.clip(oy / 50.5, -1, 1), .012
+    r = (np.arange(TABLE) + .5) / TABLE * 2 * TABLE_REACH - TABLE_REACH           # logo units from the tile's middle, y down
+    qx, qy = np.meshgrid(r, r)
+    d = edge(qx, qy)
+    zx, zy, e = np.clip(qx / 50.5, -1, 1), np.clip(qy / 50.5, -1, 1), .012
     nx = -(dome(zx + e, zy) - dome(zx - e, zy)) / (2 * e) * .42
     ny = -(dome(zx, zy + e) - dome(zx, zy - e)) / (2 * e) * .42
     steep = np.hypot(nx, ny)
     level = np.minimum(1, 1.9 / np.maximum(steep, 1e-6))                          # the very edge would mirror far-off places
     nx, ny = nx * level, ny * level
-    fx, fy = grid(1)
-    self.cover = np.rint(255 * _smoothstep(.8, -.8, edge(fx + fy * SLANT, fy) * self.unit)).astype(np.uint16)
-    # only the pixels a tile covers are worked on, and a rim around them for its edge to blend with
-    self.inside = np.flatnonzero(d * self.unit < 2.5 * self.step)
+    out = np.maximum(np.hypot(nx, ny), 1e-6)
 
-    def pick(a):
-      return a.reshape(-1)[self.inside].astype(np.float32)
+    def table(a):
+      return a.astype(np.float32).reshape(-1)
 
-    self.ox, self.oy, self.zx, self.zy, self.nx, self.ny = map(pick, (ox, oy, zx, zy, nx, ny))
-    self.seam = pick(.30 + .70 * _smoothstep(0, -7, d))
-    self.mirror = pick(.13 + 1.5 * _smoothstep(.15, 1.6, steep))
-    # where each pixel falls among the cells
-    u, v = (np.clip(pick(a) / 100 + .5, 0, 1) * CELLS - .5 for a in (qx, oy))
-    u, v = np.clip(u, 0, CELLS - 1.001), np.clip(v, 0, CELLS - 1.001)
-    col, row = u.astype(np.intp), v.astype(np.intp)
-    self.cell, self.cell_u, self.cell_v = row * CELLS + col, u - col, v - row
-    # the ribbon's light reaches a little way around the edge from behind
-    self.wrap = pick(_smoothstep(-15, -1, d) ** 2)
-    self.out_x, self.out_y = (pick(a / np.maximum(np.hypot(nx, ny), 1e-6)) for a in (nx, ny))
-    lip = pick(_smoothstep(.55, 1.3, steep) * _smoothstep(2.6, 1.2, steep) * .30)
-    # a soft window high on the left, wrapped around the shoulder, and a faint one opposite
-    facing = np.stack([nx, -ny, np.ones_like(nx)]) / np.sqrt(nx * nx + ny * ny + 1)
-    def window(v, sharp):
-      return np.maximum(np.tensordot(np.array(v) / np.linalg.norm(v), facing, 1), 0) ** sharp
-    gloss = pick(window((-.42, .70, .72), 34) * 1.5 + window((.60, -.55, .70), 20) * .30)
+    self.edge_at = table(d)
+    self.nx, self.ny, self.out_x, self.out_y = map(table, (nx, ny, nx / out, ny / out))
+    self.seam = table(.30 + .70 * _smoothstep(0, -7, d))
+    self.mirror = table(.13 + 1.5 * _smoothstep(.15, 1.6, steep))
+    self.wrap = table(_smoothstep(-15, -1, d) ** 2)                               # the ribbon's light reaches a little way around the edge
+    self.lip = table(_smoothstep(.55, 1.3, steep) * _smoothstep(2.6, 1.2, steep) * .30)
     self.body, self.core = PAINT[:, 0], PAINT[:, 1]
-    self.shine = (gloss[None, :, None] * np.array((1., .97, .93)) * (.42 + .30 * self.core[:, None])).astype(np.float32)
-    self.lip = (lip[None, :, None] * self.core[:, None]).astype(np.float32)
-    self.faces = np.zeros((3, 8, self.face_h * self.face_w), np.uint8)
-    self.sprites = np.zeros((8, *self.cover.shape, 4), np.uint8)
-    self.sprites[..., 3] = self.cover
 
-    self.middles = TILES + 50                                                     # of each tile, in logo units
-    self.middles[:, 0] -= (self.middles[:, 1] - LOGO_CENTER[1]) * SLANT
-    # The soft light a lit tile throws around it, and the shadow the tiles rest on the ribbon behind them, as masks
+    # Faces are smooth, so they are shaded on the light map's grid; edges are drawn at full size
+    half = np.array((50 + SLANT * 50 + MARGIN, 50 + MARGIN))
+    self.face_w, self.face_h = (int(2 * math.ceil(v * self.unit / self.step / 2)) for v in half * 2)
+
+    def grid(step: int):  # logo units from the tile's middle
+      w, h = self.face_w * self.step // step, self.face_h * self.step // step
+      x, y = np.meshgrid((np.arange(w) + .5 - w / 2) * step / self.unit, (np.arange(h) + .5 - h / 2) * step / self.unit)
+      return x.astype(np.float32), y.astype(np.float32)
+
+    self.face_grid, self.full_grid = grid(self.step), grid(1)
+
+    self.middles = TILES + 50 - LOGO_CENTER                                       # of each tile, in logo units
+    self.middles[:, 0] -= self.middles[:, 1] * SLANT
+    # the part of the light map around the logo, wide enough for its shadows. In whole blocks of the maps a quarter its size
+    self.logo_w = min(8 * math.ceil((np.abs(self.middles[:, 0]).max() + 116) * self.unit / self.step / 4), self.w)
+    self.near_logo = Blur((self.h // 4, self.logo_w // 4), .011 * self.w / 4)
+    self.logo_left = 0
+    # The soft light a lit tile throws around it, and the shadow it rests on the ribbon behind it, as masks
     reach, g = 150, 4 / self.unit                                                 # logo units, and per mask px
     r = np.arange(-reach, reach, g) + g / 2
     mx, my = np.meshgrid(r, r)
@@ -356,15 +435,22 @@ class LogoRibbon:
     self.shade = (.45 * np.exp(-np.maximum(edge(mx + my * SLANT, my - 3), 0) / 6)).astype(np.float32)
 
   def _place(self, t: float) -> None:
-    """the logo wanders a little, so it never sits on the same pixels"""
+    """the logo wanders a little, so it never sits on the same pixels, and sways, so its two depths show"""
     reach = (150, 40) if self.big else (40, 6)
     self.at[:] = (self.width / 2 + math.sin(.037 * t) * reach[0], self.height / 2 + math.sin(.029 * t + 1) * reach[1])
+    self.logo_left = min(max(int(self.at[0] / self.step - self.logo_w / 2) // 4 * 4, 0), self.w - self.logo_w)
+    self.sway = np.array((.16 * math.sin(.23 * t), .10 * math.sin(.17 * t + 1)))
+
+  def _turn(self) -> np.ndarray:
+    """each tile's angle, across and up. However hard it is pushed, it never turns edge-on"""
+    return .60 * np.tanh(1.35 * self.swing) + self.sway
 
   def _tile_px(self) -> np.ndarray:
-    return self.at + (self.middles - LOGO_CENTER) * self.unit
+    pushed = np.tanh(1.35 * self.swing) * (6, -8)
+    return self.at + (self.middles + NEARER[:, None] * self.sway * (26, 14) + pushed) * self.unit
 
   def update(self, t: float, dt: float) -> None:
-    """moves the colors on, and warms the tiles the ribbon is on"""
+    """moves the colors on, and works out everything the ribbon does to the tiles"""
     self.hue_time += dt
     if self.hue_time > HUE_HOLD + HUE_TRAVEL:
       self.hue, self.hue_time = (self.hue + 1) % len(HUES), 0.0
@@ -373,27 +459,48 @@ class LogoRibbon:
     self._place(t)
     strip = strip_at(self.start + t, self.s)
     k = CAMERA / (CAMERA - strip.center[:, 2])
-    cx, cy = strip.center[:, 0] * k, strip.center[:, 1] * k
+    cx, cy, cz = strip.center[:, 0] * k, strip.center[:, 1] * k, strip.center[:, 2]
+    up, back = strip.across[:, 1] * k, strip.across[:, 2]                         # its width as seen, and in depth
     middle = self._tile_px()
     x, y = (middle[:, 0] - self.width / 2) / self.height, .5 - middle[:, 1] / self.height
-    above = np.interp(x, cx, cy) - y                                              # the ribbon's middle over the tile's
-    slope = np.interp(x, cx, np.gradient(cy, cx))
+    self.depth += (np.interp((self.at[0] - self.width / 2) / self.height, cx, cz) - self.depth) * (1 - math.exp(-.8 * dt))
 
-    # the same for every cell
+    # where it is over each cell of each tile, and in front or behind
     across = (np.arange(CELLS) + .5) / CELLS - .5
     size = 100 * self.unit / self.height
     cell_y = y[:, None, None] - across[:, None] * size
     cell_x = x[:, None, None] + (across - across[:, None] * SLANT) * size
-    half = np.interp(cell_x, cx, np.abs(strip.across[:, 1])) / 2
-    gap = np.abs(np.interp(cell_x, cx, cy) - cell_y) - half
-    touch = 1 - _smoothstep(-.02, .07, gap)
-    touch *= np.clip(.90 + .022 / (half + .02), 0, 1.5)                          # a tight fold is brighter, and heats more
+    center, width = np.interp(cell_x, cx, cy), np.interp(cell_x, cx, up)
+    half = np.abs(width) / 2
+    touch = 1 - _smoothstep(-.02, .07, np.abs(center - cell_y) - half)
+    touch *= np.clip(.90 + .022 / (half + .02), 0, 1.5)                           # a tight fold is brighter, and heats more
+    part = np.clip((cell_y - center) / np.where(np.abs(width) < 1e-3, 1e-3, width), -.5, .5)
+    away = np.interp(cell_x, cx, cz) + part * np.interp(cell_x, cx, back) - self.depth - DEPTH * NEARER[:, None, None]
+    touch *= .35 + .65 * np.exp(-away ** 2 / .03)                                 # it warms a tile most at the tile's own depth
+
+    # It leans on the side it touches, harder where it is moving
+    height, tile = np.interp(x, cx, cy), 50 * self.unit / self.height
+    above, half = height - y, np.abs(np.interp(x, cx, up)) / 2
+    speed = 0 if self._last_height is None else (height - self._last_height) / max(dt, 1e-3)
+    self._last_height = height
+    near = np.exp(-(np.maximum(np.abs(above) - .6 * half, 0) / (1.1 * tile)) ** 2)
+    slope = np.clip(np.interp(x, cx, np.gradient(cy, cx)), -1, 1)
+    push = near[:, None] * np.stack([.55 * slope * np.where(np.arange(8) % 2, 1, -1), .55 * np.clip(above / tile, -1, 1) + np.clip(7 * speed, -.5, .5)], axis=1)
+
+    pushed = push if self._push is None else self._push
     for i in range(n := max(1, math.ceil(dt / .02))):                             # the same at any frame rate
-      self._soak(self._touch + (touch - self._touch) * (i + .5) / n, dt / n)
-    self._touch = touch
-    # tiles lean toward the ribbon as it nears, and sit level again under it
-    lean = 9.5 * above * np.exp(-40 * above * above) / np.hypot(1, slope)
-    self.tilt += (np.stack([-lean * slope, -lean], axis=1) - self.tilt) * (1 - math.exp(-3 * dt))
+      part = (i + .5) / n
+      self._soak(self._touch + (touch - self._touch) * part, dt / n)
+      self._swing_speed += (-11 * (self.swing - pushed - (push - pushed) * part) - 1.5 * self._swing_speed) * dt / n
+      self.swing += self._swing_speed * dt / n
+    self._touch, self._push = touch, push
+
+    # the threads that run through each tile take on its paint
+    hit = 1 - _smoothstep(0, .06, np.abs(above) - half)
+    self.dye += (hit - self.dye) * (1 - np.exp(-dt * np.where(hit > self.dye, 1.2, .5)))
+    width = np.interp(x, cx, up)
+    part = above * width / (width ** 2 + .05 ** 2)                                # edge-on, every thread runs through it
+    self.dye_at[:] = np.stack([np.interp(x, cx, self.s), .5 - part, np.minimum(1.2, .9 * tile / np.maximum(np.abs(width), 1e-3))], axis=1)
 
   def _soak(self, touch: np.ndarray, dt: float) -> None:
     c = self.soaked
@@ -402,24 +509,44 @@ class LogoRibbon:
     c += dt * (np.where(touch > c, WARM_RATE, COOL_RATE) * (touch - c) + SPREAD * CELLS ** 2 * spread)
     self.lit += (c - self.lit) * min(1, 3.5 * dt)
 
-  def _shade_ribbon(self, light: np.ndarray) -> None:
+  def _shade_ribbon(self, total: np.ndarray, light: Light) -> None:
+    """each tile's shadow falls on what is behind it, and not on what is in front"""
     n = self.shade_n
-    centers = np.rint(self._tile_px() / self.step).astype(int)
-    x0, y0 = np.maximum(centers.min(axis=0) - n, 0)
-    x1, y1 = np.minimum(centers.max(axis=0) + n, (self.w, self.h))
-    shade = np.zeros((y1 - y0, x1 - x0), np.float32)
-    for cx, cy in centers:
-      a, b, c, d = max(cy - n, y0), min(cy + n, y1), max(cx - n, x0), min(cx + n, x1)
-      part = shade[a - y0:b - y0, c - x0:d - x0]
-      np.maximum(part, self.shade[a - cy + n:b - cy + n, c - cx + n:d - cx + n], out=part)
-    light[y0:y1, x0:x1] *= 1 - shade
+    for (cx, cy), nearer in zip(np.rint(self._tile_px() / self.step).astype(int), NEARER, strict=True):
+      a, b, c, d = max(cy - n, 0), min(cy + n, self.h), max(cx - n, 0), min(cx + n, self.w)
+      here = slice(a, b), slice(c, d)
+      front = light.front[0 if nearer > 0 else 1][a:b, c - self.logo_left:d - self.logo_left]
+      behind = 1 - np.minimum(front / np.maximum(light.total[here], 1e-3), 1)
+      total[here] *= 1 - self.shade[a - cy + n:b - cy + n, c - cx + n:d - cx + n] * behind
 
-  def _paint_tiles(self, threads: np.ndarray, near: np.ndarray, far: np.ndarray, hues: np.ndarray) -> None:
-    """each tile as a glossy black dome that mirrors the ribbon, lit from within by its own paint"""
-    middle = (self._tile_px()[:, None] + self.tilt[:, None] * 7 * self.unit).astype(np.float32)
-    tilt = self.tilt[:, None].astype(np.float32)
-    nx, ny = self.nx - tilt[..., 0] * .42, self.ny - tilt[..., 1] * .42           # y down, like the screen
-    hx, hy = self.ox * self.unit, self.oy * self.unit
+  def _on_tile(self, grid: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """where points around each tile's middle land on its face, which is turned and seen in perspective"""
+    turn, size = self._turn().astype(np.float32), (1 + .07 * NEARER).astype(np.float32)
+    x, y = (g / (size * np.cos(a))[:, None, None] for g, a in zip(grid, turn.T, strict=True))
+    seen = np.clip(1 + (x * np.sin(turn[:, 0])[:, None, None] + y * np.sin(turn[:, 1])[:, None, None]) / 420, .8, 1.25)
+    x, y = x * seen, y * seen
+    return x + y * SLANT, y
+
+  @staticmethod
+  def _in_table(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    col, row = (np.clip((v + TABLE_REACH) * (TABLE / (2 * TABLE_REACH)), 0, TABLE - 1).astype(np.intp) for v in (x, y))
+    return row * TABLE + col
+
+  def _paint_tiles(self, light: Light, near: np.ndarray, far: np.ndarray, share: np.ndarray | None, hues: np.ndarray) -> np.ndarray:
+    """each tile as a glossy black dome that mirrors the ribbon, lit from within by its own paint. One sprite each"""
+    x, y = self._on_tile(self.full_grid)
+    size = (self.unit * (1 + .07 * NEARER)).astype(np.float32)[:, None, None]
+    cover = np.rint(255 * np.clip(.5 - self.edge_at.take(self._in_table(x, y)) * size / 1.6, 0, 1)).astype(np.uint16)
+
+    qx, qy = self._on_tile(self.face_grid)
+    place = self._in_table(qx, qy)
+    tile, spot = np.nonzero(self.edge_at.take(place).reshape(8, -1) * self.unit < 2.5 * self.step)  # what a tile covers, and a rim for its edge to blend with
+    place, qx, qy = (a.reshape(8, -1)[tile, spot] for a in (place, qx, qy))
+    middle, turn = self._tile_px().astype(np.float32)[tile], self._turn().astype(np.float32)[tile]
+    nearer = NEARER[tile] > 0
+    hx, hy = (g.reshape(-1)[spot] * self.unit for g in self.face_grid)
+    x, y = middle[:, 0] + hx, middle[:, 1] + hy
+    nx, ny = self.nx.take(place) - 1.1 * turn[:, 0], self.ny.take(place) - 1.1 * turn[:, 1]                                   # y down, like the screen
 
     def look(a: np.ndarray, x, y, n: int) -> np.ndarray:
       """the map a, 1/n the size of the screen, at screen points x, y"""
@@ -432,75 +559,111 @@ class LogoRibbon:
       bottom += (a.take(i + w + 1) - bottom) * fx
       return top + (bottom - top) * (y - row.astype(np.float32))
 
+    # the ribbon's color here, with any paint it carries
+    q = 4 * self.step
+    col = np.clip(self._tile_px()[:, 0] / self.step, 0, self.w - 1).astype(int)
+    tint = self.linear[np.rint(hues[col]).astype(int) * LEVELS + int(self.scale * .5)]
+    tint = (tint / tint.max(axis=1, keepdims=True) * HUES[self.hue].max()).astype(np.float32)[tile]
+    if share is not None:
+      dyed = np.stack([look(s, x, y, q) for s in share], axis=1)
+      tint = tint * (1 - np.minimum(dyed[:, :1], 1)) + dyed[:, 1:]
+
     # what the dome faces: a mirror image of the ribbon, stretched far to the side at the shoulders
     away = 125 * self.unit
-    mx, my = middle[..., 0] + hx + nx * away, middle[..., 1] - .75 * hy + ny * away
-    q = 4 * self.step
-    sharp = look(near, mx, my, q) + .95 * look(threads, mx, my, 2 * self.step)
-    x, y = middle[..., 0] + hx, middle[..., 1] + hy
+    mx, my = x + nx * away, middle[:, 1] - .75 * hy + ny * away
+    sharp = look(near, mx, my, q) + .95 * look(_shrink(light.total, 2), mx, my, 2 * self.step)
     away = 210 * self.unit
     wide = look(far, x + nx * away, y + ny * away, q) * 2.7 + look(far, x, y, q) * 1.1
-
-    col = np.clip(self._tile_px()[:, 0] / self.step, 0, self.w - 1).astype(int)
-    tint = self.linear[np.rint(hues[col]).astype(int), int(self.scale * .5)]                           # the ribbon's color by each tile
-    tint = (tint / tint.max(axis=1, keepdims=True) * HUES[self.hue].max())[:, None].astype(np.float32)
-
-    body, core = self.body[:, None], self.core[:, None]
-    color = tint * (wide[..., None] * (body * .55 + .035) + (sharp * self.mirror)[..., None])
+    body, core = self.body[tile], self.core[tile]
+    pure = core / core.max(axis=1, keepdims=True)
+    color = tint * (wide[:, None] * (body * .55 + .035) + (sharp * self.mirror.take(place))[:, None])
     color += body * .030
     reach = 9 * self.unit
-    behind = look(near, x + self.out_x * reach, y + self.out_y * reach, q) * self.wrap
-    color += (tint * (.45 + .55 * core / core.max(axis=2, keepdims=True))) * (1.5 * behind)[..., None]
-    if (on := np.flatnonzero(self.lit.max(axis=(1, 2)) > .004)).size:
-      zx, zy = self.zx + tilt[on, :, 0] * .55, self.zy + tilt[on, :, 1] * .55
-      r2 = zx * zx + zy * zy
-      deep = np.exp(-r2 * r2 * .62 - r2 * .42)[..., None]
-      cells = self.lit[on].reshape(len(on), -1).astype(np.float32)
-      top, bottom = cells[:, self.cell], cells[:, self.cell + CELLS]
-      top += (cells[:, self.cell + 1] - top) * self.cell_u
-      bottom += (cells[:, self.cell + CELLS + 1] - bottom) * self.cell_u
-      lit = (top + (bottom - top) * self.cell_v)[..., None]
-      glow = body[on] * .62 + (core[on] - body[on] * .62) * np.minimum((.45 + .75 * deep) * lit, 1.2)
-      glow *= .42 + .74 * deep
-      glow += self.lip[on]
-      glow *= 1.35 * lit
-      glow += self.shine[on] * (lit * lit)
-      color[on] += glow
-    color *= self.seam[:, None]
+    behind = look(near, x + self.out_x.take(place) * reach, y + self.out_y.take(place) * reach, q) * self.wrap.take(place)
+    color += tint * (.45 + .55 * pure) * (1.5 * behind)[:, None]
+
+    # lit from within, by what each spot has soaked up
+    u, v = (np.clip(np.clip(a / 100 + .5, 0, 1) * CELLS - .5, 0, CELLS - 1.001) for a in (qx, qy))
+    cu, cv = u.astype(np.intp), v.astype(np.intp)
+    cell, cells = tile * CELLS ** 2 + cv * CELLS + cu, self.lit.reshape(-1).astype(np.float32)
+    u, v = u - cu.astype(np.float32), v - cv.astype(np.float32)
+    top = cells.take(cell) * (1 - u) + cells.take(cell + 1) * u
+    lit = (top + (cells.take(cell + CELLS) * (1 - u) + cells.take(cell + CELLS + 1) * u - top) * v)[:, None]
+    r2 = (qx * qx + qy * qy) / 50.5 ** 2
+    deep = np.exp(-r2 * r2 * .62 - r2 * .42)[:, None]
+    glow = body * .62 + (core - body * .62) * np.minimum((.45 + .75 * deep) * lit, 1.2)
+    glow *= .42 + .74 * deep
+    glow += core * self.lip.take(place)[:, None]
+    color += glow * 1.35 * lit
+    # a soft window high on the left, wrapped around the shoulder, and a faint one opposite
+    facing = np.stack([nx, -ny, np.ones_like(nx)], axis=1) / np.sqrt(nx * nx + ny * ny + 1)[:, None]
+    gloss = np.zeros_like(nx)
+    for window, tight, bright in WINDOWS:
+      gloss += np.maximum(facing @ window, 0) ** tight * bright
+    color += (gloss[:, None] * np.array((1., .97, .93), np.float32)) * (lit * lit * (.42 + .30 * core) + .02)
+    color *= self.seam.take(place)[:, None]
+
+    # The part of the ribbon nearer than the tile hides it, and burns where it cuts through
+    def by_depth(maps: np.ndarray, n: int) -> np.ndarray:
+      there = x - self.logo_left * self.step
+      return np.where(nearer, look(maps[0], there, y, n), look(maps[1], there, y, n))
+
+    soft_front, soft_cut = (np.array([self.near_logo(_shrink(m, 4)) for m in maps]) for maps in (light.front, light.cut))
+    front, soft = by_depth(light.front, self.step), by_depth(soft_front, q)
+    color *= 1 - .93 * _smoothstep(.02, .30, .8 * soft + .5 * front)[:, None]
+    hot = _smoothstep(.5, 3, front)[:, None]
+    color += (tint * (1 - hot) + np.array((1., .93, .88), np.float32) * hot) * front[:, None] + tint * (.55 * soft)[:, None]
+    color += (.63 * core + np.array((.55, .52, .50), np.float32)) * (1.6 * by_depth(light.cut, self.step))[:, None]
+    color += core * (2.2 * by_depth(soft_cut, q))[:, None]
+
     np.sqrt(color, out=color)
     color *= self.scale
     level = np.minimum(color, LEVELS - 1, out=color).astype(np.intp)
-    self.faces[:, :, self.inside] = self.tone8.take(level).transpose(2, 0, 1)
-    full = self.faces.reshape(-1, self.face_w)
+    faces = np.zeros((3, 8, self.face_h * self.face_w), np.uint8)
+    faces[:, tile, spot] = self.tone8.take(level).T
+    full = faces.reshape(-1, self.face_w)
     if self.step > 1:
       full = _grow(full, self.step)
-    self.sprites[..., :3] = (full.reshape(3, 8, *self.cover.shape).astype(np.uint16) * self.cover // 255).transpose(1, 2, 3, 0)
+    # blits take colors already multiplied by their alpha
+    return np.concatenate([full.reshape(3, *cover.shape).astype(np.uint16) * cover // 255, cover[None]]).astype(np.uint8).transpose(1, 2, 3, 0).copy()
 
   # ***** the picture *****
 
-  def draw(self, t: float) -> None:
-    t += self.start
-    strip = strip_at(t, self.s)
-    threads = _soften(self._draw_threads(self.threads, strip, t, 1), .14 if self.big else .25)
-    threads += _grow(_soften(self._draw_threads(self.silk, strip, t, 2), .25), 2)
-    np.divide(threads, 1 + threads / LIGHT_MAX, out=threads)
-    half = _shrink(threads, 2)
-    small = _shrink(half, 2)
-    near, far = self.near(small), self.far(small)
-    total = _grow(.50 * near + .50 * far, 4)
-    total += threads
-    self._shade_ribbon(total)
-
+  def _color(self, total: np.ndarray, share: np.ndarray | None, hues: np.ndarray) -> np.ndarray:
     level = np.sqrt(total)
     level *= self.scale
     level += self.dither
     np.minimum(level, LEVELS - 1.001, out=level)
-    s = (np.arange(self.w) + .5 - self.w / 2) / self.h / SPAN + .5
-    hues = self._hue_steps(s)
     if hues.any():
       level += np.floor(hues + self.dither[::-1] * .999) * LEVELS                 # the steps blend into each other
     np.copyto(self._levels, level, casting="unsafe")
     picture = np.take(self.colors, self._levels, out=self._picture, mode="clip")
+
+    # from the first dyed column on, mix in the paint
+    if share is not None and (on := np.flatnonzero(share[0].max(axis=0) > .002)).size:
+      here = slice(None), slice(max(0, on[0] * 4 - 4), None)
+      mine, *paint = (_grow(s, 4)[here] for s in share)
+      light = total[here]
+      hot = .6 * _smoothstep(.35, 3.2, light)
+      plain, out = self._levels[here], np.zeros(light.shape, np.uint32)
+      noise = self.dither[here]
+      for i, p in enumerate(paint):
+        value = self.linear[:, i].take(plain) * (1 - np.minimum(mine, 1)) + light * (p * (1 - hot) + mine * hot)
+        level = np.minimum(np.sqrt(np.maximum(value, 0)) * self.scale + noise, LEVELS - 1)
+        out |= self.tone8.take(level.astype(np.intp)).astype(np.uint32) << (8 * i)
+      picture[here] = out | 255 << 24
+    return picture
+
+  def draw(self, t: float) -> None:
+    light = self._draw_ribbon(t + self.start)
+    small = _shrink(light.total, 4)
+    near, far = self.near(small), self.far(small)
+    total = _grow(.50 * near + .50 * far, 4)
+    total += light.total
+    self._shade_ribbon(total, light)
+    share = self._paint_share(light)
+    hues = self._hue_steps((np.arange(self.w) + .5 - self.w / 2) / self.h / SPAN + .5)
+    picture = self._color(total, share, hues)
 
     rl.cpu.target_raylib()
     origin = rl.Vector2(0, 0)
@@ -520,7 +683,8 @@ class LogoRibbon:
         rl.cpu.blit(self.halo, n, n, n, True, rl.Rectangle(0, 0, n, n), rl.Rectangle(x - size / 2, y - size / 2, size, size), origin, 0.0,
                     rl.Color(int(c[0]), int(c[1]), int(c[2]), glow), True)
 
-    self._paint_tiles(half, near, far, hues)
-    h, w = self.cover.shape
-    for (x, y), sprite in zip(middle + self.tilt * 7 * self.unit, self.sprites, strict=True):
-      rl.cpu.blit(sprite, w, h, 4 * w, False, rl.Rectangle(0, 0, w, h), rl.Rectangle(x - w / 2, y - h / 2, w, h), origin, 0.0, rl.WHITE, True)
+    sprites = self._paint_tiles(light, near, far, share, hues)
+    h, w = sprites.shape[1:3]
+    for i in np.argsort(NEARER):                                                  # the far ones first
+      x, y = middle[i]
+      rl.cpu.blit(sprites[i], w, h, 4 * w, False, rl.Rectangle(0, 0, w, h), rl.Rectangle(x - w / 2, y - h / 2, w, h), origin, 0.0, rl.WHITE, True)
