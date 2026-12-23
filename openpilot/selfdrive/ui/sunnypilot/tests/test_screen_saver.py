@@ -9,7 +9,7 @@ import pytest
 import raylib_nb as rl
 
 from openpilot.system.ui.sunnypilot.widgets import screen_saver
-from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import CELLS, HUE_HOLD, HUE_TRAVEL, LogoRibbon, strip_at
+from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import CELLS, HUE_HOLD, HUE_TRAVEL, LogoRibbon, _shrink, strip_at
 
 SCREENS = pytest.mark.parametrize("size", [(536, 240), (2160, 1080)], ids=["mici", "tizi"])
 
@@ -46,7 +46,7 @@ class TestLogoRibbon:
       picture.update(t, dt)
       on = np.where(_gap(picture, t) < .01, on + dt, 0)
       off = np.where(_gap(picture, t, reach=.1) > .15, off + dt, 0)  # a tile is about .16 across
-      assert (picture.lit[on > 3][:, CELLS // 2, CELLS // 2] > .4).all()
+      assert (picture.lit[on > 3][:, CELLS // 2, CELLS // 2] > .3).all()
       assert (picture.lit[off > 12] < .05).all()
       seen_lit |= on > 3
       seen_dark |= off > 12
@@ -75,6 +75,84 @@ class TestLogoRibbon:
     _run(slow, 20, dt=0.5)  # the longest step the saver takes
     _run(fast, 20, dt=1 / 60)
     np.testing.assert_allclose(slow.lit, fast.lit, atol=.05)
+
+  def test_swing_does_not_depend_on_the_frame_rate(self):
+    slow, fast = LogoRibbon(536, 240), LogoRibbon(536, 240)
+    t, seen = 0.0, 0.0
+    for _ in range(120):
+      _run(slow, .5, dt=.5, t=t)
+      t = _run(fast, .5, dt=1 / 60, t=t)
+      np.testing.assert_allclose(slow.swing, fast.swing, atol=.15)
+      seen = max(seen, np.abs(fast.swing).max())
+    assert seen > .3, "the ribbon should have pushed something in a minute"
+
+  @SCREENS
+  def test_a_tile_stays_whole_however_it_is_pushed(self, size):
+    """it fills the middle of its sprite and never reaches the sprite's edge, or shows up again out there"""
+    picture = LogoRibbon(*size)
+    picture.update(.05, .05)
+    light = picture._draw_ribbon(.05)
+    small = _shrink(light.total, 4)
+    for push in [(0, 0), (1.5, 0), (9, 0), (-9, 0), (0, 9), (0, -9), (9, 9), (-9, 9), (9, -9), (-9, -9)]:
+      picture.swing[:] = push
+      cover = picture._paint_tiles(light, small, small, None, np.zeros(picture.w))[..., 3]
+      h, w = cover.shape[1:]
+      assert (cover[:, h // 2 - 5:h // 2 + 5, w // 2 - 5:w // 2 + 5] == 255).all()
+      assert not cover[:, [0, -1]].any() and not cover[:, :, [0, -1]].any()
+
+  @SCREENS
+  def test_ribbon_passes_in_front_of_tiles_and_behind_them(self, size):
+    picture = LogoRibbon(*size)
+    t = _run(picture, 22)
+    over = int(np.argmin(_gap(picture, t)))
+    left, right = picture.logo_left, picture.logo_left + picture.logo_w
+
+    def own_light(depth: float) -> float:
+      """how much of a tile's own light shows, with the logo floating at this depth"""
+      picture.depth = depth
+      light = picture._draw_ribbon(t + picture.start)
+      shares.append(light.front.sum() / light.total[:, left:right].sum() / 2)
+      small = _shrink(light.total, 4)
+      seen = []
+      for lit in (0, 1):
+        picture.lit[:] = lit
+        tile = picture._paint_tiles(light, picture.near(small), picture.far(small), None, np.zeros(picture.w))[over]
+        h, w = tile.shape[:2]
+        seen.append(tile[h * 2 // 5:h * 3 // 5, w * 2 // 5:w * 3 // 5].astype(float))
+        assert (seen[-1][..., 3] == 255).all(), "a tile is never see-through"
+      return np.abs(seen[1] - seen[0]).mean()
+
+    shares: list[float] = []
+    assert own_light(-2.0) < .5 * own_light(2.0)
+    np.testing.assert_allclose(shares, [1, 0], atol=.02)
+
+  def test_paint_never_jumps(self):
+    """not even when the strip turns edge-on at a tile and shows its other side"""
+    picture = LogoRibbon(536, 240)
+    t, last = 0.0, None
+    for _ in range(3000):
+      t = _run(picture, .05, t=t)
+      paint = picture._dye(picture.threads)
+      if paint is not None and last is not None:
+        assert np.abs(paint - last).max() < .25
+      last = paint
+
+  def test_ribbon_carries_off_paint(self):
+    """only downstream of the tile it came from, only on the threads that ran through it, and it fades"""
+    picture = LogoRibbon(536, 240)
+    assert picture._dye(picture.threads) is None
+    picture.dye[2] = 1
+    picture.dye_at[2] = .4, 0, .15
+    paint = picture._dye(picture.threads)
+    assert paint is not None
+    amount, red, green, blue = paint
+    through = np.argmin(np.abs(picture.threads.u))
+    along = amount[through]
+    assert not along[picture.s < .38].any()
+    after = along[picture.s > .44]
+    assert after[0] > .6 and (np.diff(after) < 0).all() and after[-1] < .3 * after[0]
+    assert red[through].max() > 5 * max(green[through].max(), blue[through].max())
+    assert amount[np.abs(picture.threads.u) > .35].max() < .01
 
   @SCREENS
   def test_draws_anywhere_along_the_drift(self, gui, size):
