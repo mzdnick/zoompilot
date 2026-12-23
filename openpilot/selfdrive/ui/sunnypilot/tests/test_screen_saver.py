@@ -128,8 +128,12 @@ class TestLogoRibbon:
       return np.abs(seen[1] - seen[0]).mean()
 
     shares: list[float] = []
-    assert own_light(-2.0) < .5 * own_light(2.0)
-    np.testing.assert_allclose(shares, [1, 0], atol=.02)
+    painted = own_light(-2.0) / own_light(2.0)
+    picture.paint[:] = 0
+    bare = own_light(-2.0) / own_light(2.0)
+    assert bare < .5, "the ribbon hides what is behind it"
+    assert painted > .6, "but takes on the color of a painted tile"
+    np.testing.assert_allclose(shares, [1, 0, 1, 0], atol=.02)
 
   def test_tiles_wander_through_the_ribbon(self):
     """every tile changes depth, smoothly and within reach, and some do it while they are lit"""
@@ -165,7 +169,7 @@ class TestLogoRibbon:
       picture._carry(touch, .02)
     top = picture.paint[0, 2]
     assert (np.diff(top) > 0).all(), "clear where the ribbon comes in, painted where it leaves"
-    assert top[0] < .15 and top[-1] > .3
+    assert top[0] < .3 and top[-1] > .8 and top.mean() > .6, "most of its color stays"
     np.testing.assert_allclose(picture.paint[0, 5:], 1)
     np.testing.assert_allclose(picture.paint[1:], 1)
     for _ in range(2000):
