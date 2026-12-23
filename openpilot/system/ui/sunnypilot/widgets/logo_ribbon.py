@@ -57,9 +57,10 @@ SPREAD = 0.07                     # tile widths squared per s
 DEPTH = 0.17                      # how far in front of the logo's middle a tile may float, or behind it
 WANDER = 7.0, 16.0                # s before it leaves for another depth. One that goes dark leaves at once
 WANDER_PACE = 0.9                 # how fast it gets there
-CARRY = 0.13                      # tile widths per s that paint slides off under the ribbon
-REFILL = 0.09                     # how fast more wells up, per s, so a tile never quite runs out
-CLEAR_BODY, CLEAR_CORE = 0.05, 0.42  # a tile without paint, next to the ribbon's color
+CARRY = 0.08                      # tile widths per s that paint slides off under the ribbon
+REFILL = 0.25                     # how fast more wells up, per s, so a tile keeps most of its color
+OVER_TILE = 0.90                  # how far the ribbon takes on a lit tile's color where it passes in front
+CLEAR_BODY, CLEAR_CORE = 0.03, 0.25  # a tile without paint, next to the ribbon's color
 DYE_FADE = 3.2                    # how fast paint fades along the strip
 # the paint the ribbon carries off from each tile
 DYES = np.array([(1., .97, .90), (.10, .28, 1.), (1., .05, .07), (.45, .62, .76),
@@ -646,7 +647,7 @@ class LogoRibbon:
     color += (gloss[:, None] * np.array((1., .97, .93), np.float32)) * (lit * lit * (.42 + .30 * core) + .02)
     color *= self.seam.take(place)[:, None]
 
-    # The part of the ribbon nearer than the tile hides it, and burns where it cuts through
+    # The part of the ribbon nearer than the tile hides it, but glows in its color while it is lit, and burns where it cuts through
     def by_depth(maps: np.ndarray, n: int) -> np.ndarray:
       return look(maps, x - corner[:, 0], y - corner[:, 1], n)
 
@@ -656,9 +657,11 @@ class LogoRibbon:
     corner = ((self.box_at - [(0, i * self.box) for i in range(8)]) * self.step).astype(np.float32)[tile]
     soft_front, soft_cut = blurred(light.front), blurred(light.cut)
     front, soft = by_depth(light.front, self.step), by_depth(soft_front, q)
-    color *= 1 - .93 * _smoothstep(.02, .30, .8 * soft + .5 * front)[:, None]
+    color *= 1 - .80 * _smoothstep(.02, .30, .8 * soft + .5 * front)[:, None]
     hot = _smoothstep(.5, 3, front)[:, None]
-    color += (tint * (1 - hot) + np.array((1., .93, .88), np.float32) * hot) * front[:, None] + tint * (.55 * soft)[:, None]
+    taken = OVER_TILE * np.minimum(1.6 * lit, 1) * paint
+    over = tint * (1 - taken) + DYES[tile] * taken
+    color += (over * (1 - hot) + np.array((1., .93, .88), np.float32) * hot) * front[:, None] + over * (.55 * soft)[:, None]
     color += (.63 * core + np.array((.55, .52, .50), np.float32)) * (1.6 * by_depth(light.cut, self.step))[:, None]
     color += core * (2.2 * by_depth(soft_cut, q))[:, None]
 
