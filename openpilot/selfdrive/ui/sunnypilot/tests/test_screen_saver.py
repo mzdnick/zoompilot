@@ -9,7 +9,7 @@ import pytest
 import raylib_nb as rl
 
 from openpilot.system.ui.sunnypilot.widgets import screen_saver
-from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import HUE_HOLD, HUE_TRAVEL, LogoRibbon, strip_at
+from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import CELLS, HUE_HOLD, HUE_TRAVEL, LogoRibbon, strip_at
 
 SCREENS = pytest.mark.parametrize("size", [(536, 240), (2160, 1080)], ids=["mici", "tizi"])
 
@@ -21,14 +21,17 @@ def _run(picture: LogoRibbon, seconds: float, dt: float = 0.05, t: float = 0.0) 
   return t
 
 
-def _gap(picture: LogoRibbon, t: float) -> np.ndarray:
-  """how far each tile's middle is from the ribbon, in screen heights; 0 under it"""
+def _gap(picture: LogoRibbon, t: float, reach: float = 0.0) -> np.ndarray:
+  """how far the ribbon is above or below each tile's middle, in screen heights, and 0 over it. The nearest
+  it comes within reach to either side"""
   strip = strip_at(picture.start + t, picture.s)
   k = 2.5 / (2.5 - strip.center[:, 2])
   middle = picture._tile_px()
   x, y = (middle[:, 0] - picture.width / 2) / picture.height, .5 - middle[:, 1] / picture.height
-  x_ribbon, y_ribbon = strip.center[:, 0] * k, strip.center[:, 1] * k
-  return np.maximum(np.abs(np.interp(x, x_ribbon, y_ribbon) - y) - np.interp(x, x_ribbon, np.abs(strip.across[:, 1])) / 2, 0)
+  x = x + np.linspace(-reach, reach, 9)[:, None]
+  height = np.interp(x, strip.center[:, 0] * k, strip.center[:, 1] * k)
+  half = np.interp(x, strip.center[:, 0] * k, np.abs(strip.across[:, 1])) / 2
+  return np.maximum(np.abs(height - y) - half, 0).min(axis=0)
 
 
 class TestLogoRibbon:
@@ -41,14 +44,31 @@ class TestLogoRibbon:
     for _ in range(round(300 / dt)):
       t += dt
       picture.update(t, dt)
-      gap = _gap(picture, t)
-      on = np.where(gap < .01, on + dt, 0)
-      off = np.where(gap > .09, off + dt, 0)
-      assert (picture.lit[on > 3] > .9).all()
-      assert (picture.lit[off > 8] < .05).all()
+      on = np.where(_gap(picture, t) < .01, on + dt, 0)
+      off = np.where(_gap(picture, t, reach=.1) > .15, off + dt, 0)  # a tile is about .16 across
+      assert (picture.lit[on > 3][:, CELLS // 2, CELLS // 2] > .4).all()
+      assert (picture.lit[off > 12] < .05).all()
       seen_lit |= on > 3
-      seen_dark |= off > 8
+      seen_dark |= off > 12
     assert seen_lit.all() and seen_dark.all(), "five minutes should show every tile both ways"
+
+  def test_light_soaks_in_from_the_side_touched(self):
+    picture = LogoRibbon(536, 240)
+    touch = np.zeros((8, CELLS, CELLS))
+    touch[:, -2:] = 1  # the ribbon grazes the bottom
+
+    def rows():
+      return picture.lit[0].mean(axis=1)
+
+    for _ in range(50):
+      picture._soak(touch, .02)
+    assert (np.diff(rows()) > 0).all() and rows()[-1] > 5 * rows()[0]
+    for _ in range(150):
+      picture._soak(touch * 0, .02)
+    assert rows()[-1] < 3 * rows()[0], "it spreads through the tile once the ribbon has gone"
+    for _ in range(600):
+      picture._soak(touch * 0, .02)
+    assert rows().max() < .02
 
   def test_lighting_does_not_depend_on_the_frame_rate(self):
     slow, fast = LogoRibbon(536, 240), LogoRibbon(536, 240)

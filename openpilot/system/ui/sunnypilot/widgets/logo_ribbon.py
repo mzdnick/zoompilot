@@ -31,8 +31,8 @@ LIGHT_MAX = 5.0                   # light saturates toward this where a fold sta
 # red, white, blue, steel: each the strip's color and the color of its brightest folds
 HUES = np.array([[(1.0, .035, .055), (1.0, .62, .50)], [(.80, .78, .74), (1.0, .98, .94)],
                  [(.10, .34, .95), (.72, .86, 1.0)], [(.30, .42, .52), (.86, .93, 1.0)]])
-HUE_HOLD, HUE_TRAVEL = 22.0, 7.0  # s a color stays, and s the next one takes to run along the strip
-HUE_STEPS = 24                    # colors between the two while it does
+HUE_HOLD, HUE_TRAVEL = 22.0, 16.0  # s a color stays, and s the next one takes to run along the strip
+HUE_STEPS = 48                    # colors between the two while it does
 LEVELS = 4096                     # entries in the light to color table
 
 # ***** logo, in its own units: 328 x 442, tiles 100 square *****
@@ -40,14 +40,16 @@ TILES = np.array([(0, 0), (114, 0), (228, 0), (152, 114), (76, 228), (0, 342), (
 SLANT = 0.17633                   # tan 10 degrees
 LOGO_CENTER = np.array((164, 221), np.float32)
 LOGO_HEIGHT = 0.70                # of the screen
-HIDES_RIBBON = np.array((1, 0, 1, 1, 0, 1, 0, 1), np.float32)  # the ribbon passes behind these tiles and over the others
 MARGIN = 12                       # room around a tile's sprite for it to lean into
 # each tile's paint lit from within: through the body, and at the core. The dark paints are lifted so they still read
 PAINT = np.array([
   [(.50, .48, .44), (.98, .95, .88)], [(.012, .050, .200), (.05, .17, .62)], [(.42, .006, .014), (1.0, .045, .06)],
   [(.075, .108, .135), (.26, .345, .41)], [(.105, .105, .110), (.34, .34, .35)], [(.028, .120, .330), (.13, .37, .84)],
   [(.028, .030, .040), (.105, .115, .15)], [(.215, .230, .250), (.58, .61, .65)]], np.float32)
-WARM_RATE, COOL_RATE = 2.6, 0.95  # a tile warms up in about a second and cools over several
+# Light soaks into a tile where the ribbon is on it, spreads through the enamel and fades: a grid of cells per tile
+CELLS = 10
+WARM_RATE, COOL_RATE = 2.4, 0.38  # per s
+SPREAD = 0.07                     # tile widths squared per s
 
 
 def _smoothstep(a: float, b: float, x):
@@ -185,8 +187,9 @@ class LogoRibbon:
     self._make_colors()
 
     self._make_tiles()
-    self.lit = np.zeros(8)
-    self._lit_speed = np.zeros(8)
+    self.soaked = np.zeros((8, CELLS, CELLS))  # light taken in, rows down and columns across
+    self.lit = np.zeros((8, CELLS, CELLS))     # what shows of it, a moment behind
+    self._touch = np.zeros((8, CELLS, CELLS))
     self.tilt = np.zeros((8, 2))
     self.at = np.zeros(2)
 
@@ -208,9 +211,9 @@ class LogoRibbon:
     return HUES[self.hue] * (1 - k) + HUES[(self.hue + 1) % len(HUES)] * k
 
   def _hue_steps(self, s: np.ndarray) -> np.ndarray:
-    """how far along to the next hue the strip is at s, as a step of the color tables"""
-    front = (self.hue_time - HUE_HOLD) / HUE_TRAVEL * 1.3 - .15
-    return np.rint(_smoothstep(-.12, .12, front - s) * (HUE_STEPS - 1)).astype(np.int32)
+    """how far along to the next hue the strip is at s, in steps of the color tables"""
+    front = (self.hue_time - HUE_HOLD) / HUE_TRAVEL * 1.5 - .25
+    return _smoothstep(-.22, .22, front - s).astype(np.float32) * (HUE_STEPS - 1)
 
   # ***** ribbon *****
 
@@ -315,6 +318,14 @@ class LogoRibbon:
     self.ox, self.oy, self.zx, self.zy, self.nx, self.ny = map(pick, (ox, oy, zx, zy, nx, ny))
     self.seam = pick(.30 + .70 * _smoothstep(0, -7, d))
     self.mirror = pick(.13 + 1.5 * _smoothstep(.15, 1.6, steep))
+    # where each pixel falls among the cells
+    u, v = (np.clip(pick(a) / 100 + .5, 0, 1) * CELLS - .5 for a in (qx, oy))
+    u, v = np.clip(u, 0, CELLS - 1.001), np.clip(v, 0, CELLS - 1.001)
+    col, row = u.astype(np.intp), v.astype(np.intp)
+    self.cell, self.cell_u, self.cell_v = row * CELLS + col, u - col, v - row
+    # the ribbon's light reaches a little way around the edge from behind
+    self.wrap = pick(_smoothstep(-15, -1, d) ** 2)
+    self.out_x, self.out_y = (pick(a / np.maximum(np.hypot(nx, ny), 1e-6)) for a in (nx, ny))
     lip = pick(_smoothstep(.55, 1.3, steep) * _smoothstep(2.6, 1.2, steep) * .30)
     # a soft window high on the left, wrapped around the shoulder, and a faint one opposite
     facing = np.stack([nx, -ny, np.ones_like(nx)]) / np.sqrt(nx * nx + ny * ny + 1)
@@ -330,7 +341,7 @@ class LogoRibbon:
 
     self.middles = TILES + 50                                                     # of each tile, in logo units
     self.middles[:, 0] -= (self.middles[:, 1] - LOGO_CENTER[1]) * SLANT
-    # The soft light a lit tile throws around it, and the shadow the front tiles rest on the ribbon, as masks
+    # The soft light a lit tile throws around it, and the shadow the tiles rest on the ribbon behind them, as masks
     reach, g = 150, 4 / self.unit                                                 # logo units, and per mask px
     r = np.arange(-reach, reach, g) + g / 2
     mx, my = np.meshgrid(r, r)
@@ -342,7 +353,7 @@ class LogoRibbon:
     self.shade_n = n = int(math.ceil(reach * self.unit / self.step))
     r = (np.arange(-n, n) + .5) * self.step / self.unit
     mx, my = np.meshgrid(r, r)
-    self.shade = (.62 * np.exp(-np.maximum(edge(mx + my * SLANT, my - 5), 0) / 8)).astype(np.float32)
+    self.shade = (.45 * np.exp(-np.maximum(edge(mx + my * SLANT, my - 3), 0) / 6)).astype(np.float32)
 
   def _place(self, t: float) -> None:
     """the logo wanders a little, so it never sits on the same pixels"""
@@ -366,18 +377,30 @@ class LogoRibbon:
     middle = self._tile_px()
     x, y = (middle[:, 0] - self.width / 2) / self.height, .5 - middle[:, 1] / self.height
     above = np.interp(x, cx, cy) - y                                              # the ribbon's middle over the tile's
-    half = np.interp(x, cx, np.abs(strip.across[:, 1])) / 2
     slope = np.interp(x, cx, np.gradient(cy, cx))
-    touch = 1 - _smoothstep(.012, .088, np.maximum(np.abs(above) - half, 0))      # a tile is about .08 from middle to edge
 
-    rate = np.where(touch > self.lit, WARM_RATE, COOL_RATE)
-    for _ in range(n := max(1, math.ceil(dt / .02))):                             # eased, and the same at any frame rate
-      self._lit_speed += (rate * rate * (touch - self.lit) - 2 * rate * self._lit_speed) * dt / n
-      self.lit += self._lit_speed * dt / n
-    np.clip(self.lit, 0, 1, out=self.lit)
+    # the same for every cell
+    across = (np.arange(CELLS) + .5) / CELLS - .5
+    size = 100 * self.unit / self.height
+    cell_y = y[:, None, None] - across[:, None] * size
+    cell_x = x[:, None, None] + (across - across[:, None] * SLANT) * size
+    half = np.interp(cell_x, cx, np.abs(strip.across[:, 1])) / 2
+    gap = np.abs(np.interp(cell_x, cx, cy) - cell_y) - half
+    touch = 1 - _smoothstep(-.02, .07, gap)
+    touch *= np.clip(.90 + .022 / (half + .02), 0, 1.5)                          # a tight fold is brighter, and heats more
+    for i in range(n := max(1, math.ceil(dt / .02))):                             # the same at any frame rate
+      self._soak(self._touch + (touch - self._touch) * (i + .5) / n, dt / n)
+    self._touch = touch
     # tiles lean toward the ribbon as it nears, and sit level again under it
     lean = 9.5 * above * np.exp(-40 * above * above) / np.hypot(1, slope)
     self.tilt += (np.stack([-lean * slope, -lean], axis=1) - self.tilt) * (1 - math.exp(-3 * dt))
+
+  def _soak(self, touch: np.ndarray, dt: float) -> None:
+    c = self.soaked
+    p = np.pad(c, ((0, 0), (1, 1), (1, 1)), mode="edge")
+    spread = p[:, 2:, 1:-1] + p[:, :-2, 1:-1] + p[:, 1:-1, 2:] + p[:, 1:-1, :-2] - 4 * c
+    c += dt * (np.where(touch > c, WARM_RATE, COOL_RATE) * (touch - c) + SPREAD * CELLS ** 2 * spread)
+    self.lit += (c - self.lit) * min(1, 3.5 * dt)
 
   def _shade_ribbon(self, light: np.ndarray) -> None:
     n = self.shade_n
@@ -385,14 +408,13 @@ class LogoRibbon:
     x0, y0 = np.maximum(centers.min(axis=0) - n, 0)
     x1, y1 = np.minimum(centers.max(axis=0) + n, (self.w, self.h))
     shade = np.zeros((y1 - y0, x1 - x0), np.float32)
-    for (cx, cy), hides in zip(centers, HIDES_RIBBON, strict=True):
-      if hides:
-        a, b, c, d = max(cy - n, y0), min(cy + n, y1), max(cx - n, x0), min(cx + n, x1)
-        part = shade[a - y0:b - y0, c - x0:d - x0]
-        np.maximum(part, self.shade[a - cy + n:b - cy + n, c - cx + n:d - cx + n], out=part)
+    for cx, cy in centers:
+      a, b, c, d = max(cy - n, y0), min(cy + n, y1), max(cx - n, x0), min(cx + n, x1)
+      part = shade[a - y0:b - y0, c - x0:d - x0]
+      np.maximum(part, self.shade[a - cy + n:b - cy + n, c - cx + n:d - cx + n], out=part)
     light[y0:y1, x0:x1] *= 1 - shade
 
-  def _paint_tiles(self, threads: np.ndarray, near: np.ndarray, far: np.ndarray, total: np.ndarray, hues: np.ndarray) -> None:
+  def _paint_tiles(self, threads: np.ndarray, near: np.ndarray, far: np.ndarray, hues: np.ndarray) -> None:
     """each tile as a glossy black dome that mirrors the ribbon, lit from within by its own paint"""
     middle = (self._tile_px()[:, None] + self.tilt[:, None] * 7 * self.unit).astype(np.float32)
     tilt = self.tilt[:, None].astype(np.float32)
@@ -420,27 +442,31 @@ class LogoRibbon:
     wide = look(far, x + nx * away, y + ny * away, q) * 2.7 + look(far, x, y, q) * 1.1
 
     col = np.clip(self._tile_px()[:, 0] / self.step, 0, self.w - 1).astype(int)
-    tint = self.linear[hues[col], int(self.scale * .5)]                           # the ribbon's color by each tile
+    tint = self.linear[np.rint(hues[col]).astype(int), int(self.scale * .5)]                           # the ribbon's color by each tile
     tint = (tint / tint.max(axis=1, keepdims=True) * HUES[self.hue].max())[:, None].astype(np.float32)
 
     body, core = self.body[:, None], self.core[:, None]
     color = tint * (wide[..., None] * (body * .55 + .035) + (sharp * self.mirror)[..., None])
     color += body * .030
-    if (on := np.flatnonzero(self.lit > .004)).size:
+    reach = 9 * self.unit
+    behind = look(near, x + self.out_x * reach, y + self.out_y * reach, q) * self.wrap
+    color += (tint * (.45 + .55 * core / core.max(axis=2, keepdims=True))) * (1.5 * behind)[..., None]
+    if (on := np.flatnonzero(self.lit.max(axis=(1, 2)) > .004)).size:
       zx, zy = self.zx + tilt[on, :, 0] * .55, self.zy + tilt[on, :, 1] * .55
       r2 = zx * zx + zy * zy
       deep = np.exp(-r2 * r2 * .62 - r2 * .42)[..., None]
-      lit = self.lit[on, None, None].astype(np.float32)
-      glow = body[on] * .62 + (core[on] - body[on] * .62) * (deep * (.55 + .45 * lit))
-      glow *= .24 + .82 * deep
+      cells = self.lit[on].reshape(len(on), -1).astype(np.float32)
+      top, bottom = cells[:, self.cell], cells[:, self.cell + CELLS]
+      top += (cells[:, self.cell + 1] - top) * self.cell_u
+      bottom += (cells[:, self.cell + CELLS + 1] - bottom) * self.cell_u
+      lit = (top + (bottom - top) * self.cell_v)[..., None]
+      glow = body[on] * .62 + (core[on] - body[on] * .62) * np.minimum((.45 + .75 * deep) * lit, 1.2)
+      glow *= .42 + .74 * deep
       glow += self.lip[on]
-      glow *= 1.2 * lit
+      glow *= 1.35 * lit
       glow += self.shine[on] * (lit * lit)
       color[on] += glow
     color *= self.seam[:, None]
-    behind = np.flatnonzero(HIDES_RIBBON == 0)                                    # the ribbon shows over these
-    over = look(total, x[behind], y[behind], self.step) * (.80 * (1 - .62 * self.lit[behind, None])).astype(np.float32)
-    color[behind] += tint[behind] * over[..., None]
     np.sqrt(color, out=color)
     color *= self.scale
     level = np.minimum(color, LEVELS - 1, out=color).astype(np.intp)
@@ -468,11 +494,11 @@ class LogoRibbon:
     level = np.sqrt(total)
     level *= self.scale
     level += self.dither
-    np.minimum(level, LEVELS - 1, out=level)
+    np.minimum(level, LEVELS - 1.001, out=level)
     s = (np.arange(self.w) + .5 - self.w / 2) / self.h / SPAN + .5
     hues = self._hue_steps(s)
     if hues.any():
-      level += hues.astype(np.float32) * LEVELS
+      level += np.floor(hues + self.dither[::-1] * .999) * LEVELS                 # the steps blend into each other
     np.copyto(self._levels, level, casting="unsafe")
     picture = np.take(self.colors, self._levels, out=self._picture, mode="clip")
 
@@ -483,14 +509,18 @@ class LogoRibbon:
 
     middle = self._tile_px()
     n, size = len(self.halo), self.halo_px
-    for (x, y), lit, core in zip(middle, self.lit, self.core, strict=True):
-      if lit > .01:
+    across = ((np.arange(CELLS) + .5) / CELLS - .5) * 100 * self.unit
+    for (x, y), cells, core in zip(middle, self.lit, self.core, strict=True):
+      if (lit := cells.mean()) > .01:
+        # from where the tile is warmest
+        x += (cells.mean(axis=0) @ across - cells.mean(axis=1) @ across * SLANT) / (CELLS * lit)
+        y += cells.mean(axis=1) @ across / (CELLS * lit)
         c = np.rint(255 * core / core.max()).astype(int)
-        glow = int(255 * lit ** .645 * core.max() ** .645 / 1.6)
+        glow = int(255 * min(lit, 1) ** .645 * core.max() ** .645 / 1.6)
         rl.cpu.blit(self.halo, n, n, n, True, rl.Rectangle(0, 0, n, n), rl.Rectangle(x - size / 2, y - size / 2, size, size), origin, 0.0,
                     rl.Color(int(c[0]), int(c[1]), int(c[2]), glow), True)
 
-    self._paint_tiles(half, near, far, total, hues)
+    self._paint_tiles(half, near, far, hues)
     h, w = self.cover.shape
     for (x, y), sprite in zip(middle + self.tilt * 7 * self.unit, self.sprites, strict=True):
       rl.cpu.blit(sprite, w, h, 4 * w, False, rl.Rectangle(0, 0, w, h), rl.Rectangle(x - w / 2, y - h / 2, w, h), origin, 0.0, rl.WHITE, True)
