@@ -175,13 +175,13 @@ class TestLogoRibbon:
 
   @SCREENS
   def test_picture_does_not_depend_on_the_threads(self, size, monkeypatch):
-    picture = LogoRibbon(*size)
-    t = _run(picture, 18)
-    assert picture.dye.max() > .3
     shots = []
     monkeypatch.setattr(logo_ribbon.os, "cpu_count", lambda: 8)
     for n in (1, 2, 4, 8):
       monkeypatch.setattr(logo_ribbon, "DRAW_THREADS", n)
+      picture = LogoRibbon(*size)
+      t = _run(picture, 18)
+      assert picture.dye.max() > .3
       shots.append(picture.paint_screen(t).copy())
     for shot in shots[1:]:
       np.testing.assert_array_equal(shot, shots[0])
@@ -280,12 +280,12 @@ class TestLogoRibbon:
   @pytest.mark.skipif(not hasattr(os, "sched_setaffinity") or len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
   def test_threads_leave_the_core_the_ui_is_kept_on(self, monkeypatch):
     """the UI is realtime on a core of its own, and threads that stay there never get to help"""
-    picture = LogoRibbon(2160, 1080)
-    t = _run(picture, 10)
     monkeypatch.setattr(logo_ribbon.os, "cpu_count", lambda: 2)
 
     def busy() -> float:
       """how many cores were at work, on average"""
+      picture = LogoRibbon(2160, 1080)
+      t = _run(picture, 10)
       wall, cpu = time.perf_counter(), time.process_time()
       for _ in range(40):
         picture.paint_screen(t)
@@ -303,6 +303,15 @@ class TestLogoRibbon:
     finally:
       os.sched_setscheduler(0, policy, param)
       os.sched_setaffinity(0, cores)
+
+  def test_its_threads_go_with_it(self, monkeypatch):
+    monkeypatch.setattr(logo_ribbon.os, "cpu_count", lambda: 8)
+    before = len(os.listdir("/proc/self/task"))
+    picture = LogoRibbon(536, 240)
+    picture.paint_screen(_run(picture, 1))
+    assert len(os.listdir("/proc/self/task")) == before + 7
+    del picture
+    assert len(os.listdir("/proc/self/task")) == before
 
   def test_colors_are_made_a_few_at_a_time(self):
     """so that no frame waits for them, and all of them before they show"""

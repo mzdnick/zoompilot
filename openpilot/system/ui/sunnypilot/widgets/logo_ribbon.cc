@@ -23,6 +23,7 @@
 #ifdef __linux__
 #include <pthread.h>
 #include <sched.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -711,25 +712,7 @@ class Crew {
     faces.data.resize(size);
   }
 
-  void run(int threads) {
-    std::vector<std::thread> others;
-    for (int i = 1; i < threads; i++) {
-      try {
-        others.emplace_back([this] { work(); });
-#ifdef __linux__
-        // The UI is kept on one core, where a new thread starts too. It has to be moved from here: the UI is realtime
-        // and busy, so there it would not get to run at all
-        cpu_set_t all;
-        std::memset(&all, 0xff, sizeof(all));
-        pthread_setaffinity_np(others.back().native_handle(), sizeof(all), &all);
-#endif
-      } catch (const std::system_error &) {
-        break;                                                                    // those there are will do
-      }
-    }
-    work();
-    for (auto &t : others) t.join();
-  }
+  void work();
 
  private:
   const Frame &f;
@@ -773,83 +756,169 @@ class Crew {
     turn.wait(hold, [&] { return over[now].load(); });
   }
 
-  void work() {
-    std::vector<float> floats(16 * (size_t)f.w + 256), map(2 * (size_t)(f.w / 4) * (f.h / 4) + f.box_w * f.box_h / 16 + 2 * f.w);
-    std::vector<uint32_t> pixels(3 * (size_t)(f.w + f.width) + 64);
-    int w = f.w, h = f.h, sw = w / 4, sh = h / 4, bw = f.box_w, bh = f.box_h, lines = f.count[0] + f.count[1];
-    auto layer = [&](int i) { return std::pair(i >= f.count[0], i >= f.count[0] ? i - f.count[0] : i); };
+  static_assert(STEPS >= 11);
+};
 
-    share(0, lines, 8, [&](int i) { place_thread(f, layer(i).first, layer(i).second, turns[i]); });
-    share(1, lines, 4, [&](int i) { light_thread(f, layer(i).first, layer(i).second); });
-    // in bands of columns, so that no two add to the same spot
-    int band = std::max(8, w / 32 / 8 * 8), bands = (w + band - 1) / band;
-    share(2, 2 * bands, 1, [&](int i) {
-      int l = i % 2, from = i / 2 * band, to = std::min(from + band, w);
-      add_threads(f, l, from >> l, to >> l, turns.data() + (l ? f.count[0] : 0));
-    });
-    share(3, h, 8, [&](int r) {
-      float *out = f.total + r * w;
-      join_row(f.raw[0], f.raw[1], w, w, h, r, f.soften, out, floats.data());
-      for (int x = 0; x < w; x++) out[x] /= 1 + out[x] / f.light_max;
-    });
-    share(4, STRIPES * bh, 8, [&](int i) {
-      int s = i / bh, r = i % bh, use = f.box_use[s], left = bw / 2 - use, at = s * bw * bh + left, half = s * (bw / 2) * (bh / 2) + left / 2;
-      float *front = f.front + at + r * bw, *cut = f.cut + at + r * bw;
-      join_row(f.raw_front[0] + at, f.raw_front[1] + half, 2 * use, bw, bh, r, f.soften, front, floats.data());
-      join_row(f.raw_cut[0] + at, f.raw_cut[1] + half, 2 * use, bw, bh, r, f.soften, cut, floats.data());
-      // as much as all the light there was held back. That is t / (1 + t / max), so 1 - t / max is what is left
-      const float *total = f.total + std::clamp(f.box_at[s][1] + r, 0, h - 1) * w + f.box_at[s][0] + left;
-      int from = std::clamp(-f.box_at[s][0] - left, 0, 2 * use), to = std::clamp(w - f.box_at[s][0] - left, from, 2 * use);
-      float per = 1 / f.light_max;
-      for (int x = from; x < to; x++) {
-        float fade = 1 - total[x] * per;
-        front[x] *= fade;
-        cut[x] *= fade;
+void Crew::work() {
+  std::vector<float> floats(16 * (size_t)f.w + 256), map(2 * (size_t)(f.w / 4) * (f.h / 4) + f.box_w * f.box_h / 16 + 2 * f.w);
+  std::vector<uint32_t> pixels(3 * (size_t)(f.w + f.width) + 64);
+  int w = f.w, h = f.h, sw = w / 4, sh = h / 4, bw = f.box_w, bh = f.box_h, lines = f.count[0] + f.count[1];
+  auto layer = [&](int i) { return std::pair(i >= f.count[0], i >= f.count[0] ? i - f.count[0] : i); };
+
+  share(0, lines, 8, [&](int i) { place_thread(f, layer(i).first, layer(i).second, turns[i]); });
+  share(1, lines, 4, [&](int i) { light_thread(f, layer(i).first, layer(i).second); });
+  // in bands of columns, so that no two add to the same spot
+  int band = std::max(8, w / 32 / 8 * 8), bands = (w + band - 1) / band;
+  share(2, 2 * bands, 1, [&](int i) {
+    int l = i % 2, from = i / 2 * band, to = std::min(from + band, w);
+    add_threads(f, l, from >> l, to >> l, turns.data() + (l ? f.count[0] : 0));
+  });
+  share(3, h, 8, [&](int r) {
+    float *out = f.total + r * w;
+    join_row(f.raw[0], f.raw[1], w, w, h, r, f.soften, out, floats.data());
+    for (int x = 0; x < w; x++) out[x] /= 1 + out[x] / f.light_max;
+  });
+  share(4, STRIPES * bh, 8, [&](int i) {
+    int s = i / bh, r = i % bh, use = f.box_use[s], left = bw / 2 - use, at = s * bw * bh + left, half = s * (bw / 2) * (bh / 2) + left / 2;
+    float *front = f.front + at + r * bw, *cut = f.cut + at + r * bw;
+    join_row(f.raw_front[0] + at, f.raw_front[1] + half, 2 * use, bw, bh, r, f.soften, front, floats.data());
+    join_row(f.raw_cut[0] + at, f.raw_cut[1] + half, 2 * use, bw, bh, r, f.soften, cut, floats.data());
+    // as much as all the light there was held back. That is t / (1 + t / max), so 1 - t / max is what is left
+    const float *total = f.total + std::clamp(f.box_at[s][1] + r, 0, h - 1) * w + f.box_at[s][0] + left;
+    int from = std::clamp(-f.box_at[s][0] - left, 0, 2 * use), to = std::clamp(w - f.box_at[s][0] - left, from, 2 * use);
+    float per = 1 / f.light_max;
+    for (int x = from; x < to; x++) {
+      float fade = 1 - total[x] * per;
+      front[x] *= fade;
+      cut[x] *= fade;
+    }
+  });
+  share(5, sh, 8, [&](int r) {
+    shrink(f.total, f.small, w, 4, r, r + 1);
+    shrink(f.total, f.half, w, 2, 2 * r, 2 * r + 2);
+  });
+  int dyes = f.dyed ? 5 : 0;
+  share(6, 2 + 2 * STRIPES + 3 + dyes, 1, [&](int i) {
+    if (i == 0) return blur(f.small, f.near, sw, sh, f.kernels[0], f.reach[0], 1, false, map.data());
+    if (i == 1) return blur_wide(f, f.small, f.far, sw, sh, 1, 1, 0, 0, false, map.data());
+    if ((i -= 2) < 2 * STRIPES) {
+      int at = i / 2 * bw * bh;
+      float *small = (i % 2 ? f.small_cut : f.small_front) + at / 16, *soft = (i % 2 ? f.soft_cut : f.soft_front) + at / 16;
+      shrink((i % 2 ? f.cut : f.front) + at, small, bw, 4, 0, bh / 4);
+      return blur(small, soft, bw / 4, bh / 4, f.kernels[0], f.reach[0], 1, false, map.data());
+    }
+    if ((i -= 2 * STRIPES) < 3) {
+      float *out = f.glow + i * sw * sh;
+      blur_wide(f, f.spots + i * sw * sh, out, sw, sh, 2, f.halo_share[0], 3, f.halo_share[1], false, map.data());
+      for (int x = 0; x < sw * sh; x++) out[x] = out[x] > 1e-6f ? tone(f.halo * out[x]) : 0;
+      return;
+    }
+    // the paint the ribbon carries. The glow around it is dyed like it
+    i -= 3;
+    float *dyed = f.raw_dyed[0] + i * sw * sh, *silk = f.raw_dyed[1] + i * sw * sh, *out = f.scratch + i * sw * sh;
+    for (int x = 0; x < sw * sh; x++) dyed[x] += silk[x];
+    for (int r = 0; r < sh; r++) soften_row(dyed, sw, sw, sh, r, .25f, out + r * sw, floats.data());
+    blur_wide(f, dyed, out, sw, sh, 4, .3f, 1, .3f, true, map.data());
+  });
+  share(7, sh, 8, [&](int r) {
+    for (int x = r * sw; x < (r + 1) * sw; x++) f.small[x] = .5f * (f.near[x] + f.far[x]);
+    if (!f.dyed) return;                                                        // else, as a share of all the light there
+    const float *all = f.scratch + r * sw;
+    for (int c = 0; c < 4; c++) {
+      const float *in = all + (c + 1) * sw * sh;
+      float *out = f.share + (c * sh + r) * sw;
+      for (int x = 0; x < sw; x++) out[x] = in[x] / (all[x] + 1e-4f);
+    }
+  });
+  share(8, h, 8, [&](int r) { color_row(f, r, floats.data()); });
+  share(9, face_rows.size(), 2, [&](int i) {
+    auto [s, r] = face_rows[i];
+    paint_row(f, s, r, faces.data.data() + faces.at[s] + (size_t)r * (f.sprite_w[s] / f.step));
+  });
+  share(10, f.height, 16, [&](int y) { screen_row(f, faces, turned.data(), y, pixels.data()); });
+}
+
+// Threads that help the UI's own. They last as long as the screen saver, and sleep between frames
+class Helpers {
+ public:
+  explicit Helpers(int count) {
+#ifdef __linux__
+    int core = sysconf(_SC_NPROCESSORS_CONF);
+    cpu_set_t mine;
+    if (sched_getaffinity(0, sizeof(mine), &mine) == 0 && CPU_COUNT(&mine) == 1) ui_core = sched_getcpu();
+#endif
+    for (int i = 0; i < count; i++) {
+      try {
+        threads.emplace_back([this] { help(); });
+      } catch (const std::system_error &) {
+        break;                                                                    // those there are will do
       }
-    });
-    share(5, sh, 8, [&](int r) {
-      shrink(f.total, f.small, w, 4, r, r + 1);
-      shrink(f.total, f.half, w, 2, 2 * r, 2 * r + 2);
-    });
-    int dyes = f.dyed ? 5 : 0;
-    share(6, 2 + 2 * STRIPES + 3 + dyes, 1, [&](int i) {
-      if (i == 0) return blur(f.small, f.near, sw, sh, f.kernels[0], f.reach[0], 1, false, map.data());
-      if (i == 1) return blur_wide(f, f.small, f.far, sw, sh, 1, 1, 0, 0, false, map.data());
-      if ((i -= 2) < 2 * STRIPES) {
-        int at = i / 2 * bw * bh;
-        float *small = (i % 2 ? f.small_cut : f.small_front) + at / 16, *soft = (i % 2 ? f.soft_cut : f.soft_front) + at / 16;
-        shrink((i % 2 ? f.cut : f.front) + at, small, bw, 4, 0, bh / 4);
-        return blur(small, soft, bw / 4, bh / 4, f.kernels[0], f.reach[0], 1, false, map.data());
-      }
-      if ((i -= 2 * STRIPES) < 3) {
-        float *out = f.glow + i * sw * sh;
-        blur_wide(f, f.spots + i * sw * sh, out, sw, sh, 2, f.halo_share[0], 3, f.halo_share[1], false, map.data());
-        for (int x = 0; x < sw * sh; x++) out[x] = out[x] > 1e-6f ? tone(f.halo * out[x]) : 0;
-        return;
-      }
-      // the paint the ribbon carries. The glow around it is dyed like it
-      i -= 3;
-      float *dyed = f.raw_dyed[0] + i * sw * sh, *silk = f.raw_dyed[1] + i * sw * sh, *out = f.scratch + i * sw * sh;
-      for (int x = 0; x < sw * sh; x++) dyed[x] += silk[x];
-      for (int r = 0; r < sh; r++) soften_row(dyed, sw, sw, sh, r, .25f, out + r * sw, floats.data());
-      blur_wide(f, dyed, out, sw, sh, 4, .3f, 1, .3f, true, map.data());
-    });
-    share(7, sh, 8, [&](int r) {
-      for (int x = r * sw; x < (r + 1) * sw; x++) f.small[x] = .5f * (f.near[x] + f.far[x]);
-      if (!f.dyed) return;                                                        // else, as a share of all the light there
-      const float *all = f.scratch + r * sw;
-      for (int c = 0; c < 4; c++) {
-        const float *in = all + (c + 1) * sw * sh;
-        float *out = f.share + (c * sh + r) * sw;
-        for (int x = 0; x < sw; x++) out[x] = in[x] / (all[x] + 1e-4f);
-      }
-    });
-    share(8, h, 8, [&](int r) { color_row(f, r, floats.data()); });
-    share(9, face_rows.size(), 2, [&](int i) {
-      auto [s, r] = face_rows[i];
-      paint_row(f, s, r, faces.data.data() + faces.at[s] + (size_t)r * (f.sprite_w[s] / f.step));
-    });
-    share(10, f.height, 16, [&](int y) { screen_row(f, faces, turned.data(), y, pixels.data()); });
+#ifdef __linux__
+      // The UI is realtime and kept on one core, where a new thread starts too, and would not get to run. So each is
+      // given a core of its own, from here, and once it runs there it may move to any but the UI's
+      cpu_set_t one;
+      do {
+        if (--core == ui_core) core--;
+        if (core < 0) break;
+        CPU_ZERO(&one);
+        CPU_SET(core, &one);
+      } while (pthread_setaffinity_np(threads.back().native_handle(), sizeof(one), &one) != 0);  // that one is off
+#endif
+    }
+  }
+
+  ~Helpers() {
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      quit = true;
+    }
+    wake.notify_all();
+    for (auto &t : threads) t.join();
+  }
+
+  void draw(const Frame &frame) {
+    Crew crew(frame);
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      job = &crew;
+      frames++;
+    }
+    wake.notify_all();
+    crew.work();
+    // it is drawn. Whoever hasn't come by now needn't, and the others are on their way out
+    std::unique_lock<std::mutex> hold(lock);
+    job = nullptr;
+    left.wait(hold, [&] { return inside == 0; });
+  }
+
+ private:
+  int ui_core = -1;                    // if it is kept on one
+  std::vector<std::thread> threads;
+  std::mutex lock;
+  std::condition_variable wake, left;
+  Crew *job = nullptr;
+  int frames = 0, inside = 0;
+  bool quit = false;
+
+  void help() {
+#ifdef __linux__
+    cpu_set_t most;
+    std::memset(&most, 0xff, sizeof(most));
+    if (ui_core >= 0) CPU_CLR(ui_core, &most);
+    sched_setaffinity(0, sizeof(most), &most);
+#endif
+    std::unique_lock<std::mutex> hold(lock);
+    for (int seen = 0;;) {
+      wake.wait(hold, [&] { return quit || (job && frames != seen); });
+      if (quit) return;
+      seen = frames;
+      Crew *crew = job;
+      inside++;
+      hold.unlock();
+      crew->work();
+      hold.lock();
+      if (--inside == 0) left.notify_one();
+    }
   }
 };
 
@@ -859,8 +928,10 @@ extern "C" {
 
 __attribute__((visibility("default"))) int logo_ribbon_frame_size() { return sizeof(Frame); }
 
-__attribute__((visibility("default"))) void logo_ribbon_draw(const Frame *frame, int threads) {
-  Crew(*frame).run(std::clamp(threads, 1, MAX_THREADS));
-}
+__attribute__((visibility("default"))) void *logo_ribbon_open(int threads) { return new Helpers(std::clamp(threads, 1, MAX_THREADS) - 1); }
+
+__attribute__((visibility("default"))) void logo_ribbon_draw(void *helpers, const Frame *frame) { ((Helpers *)helpers)->draw(*frame); }
+
+__attribute__((visibility("default"))) void logo_ribbon_close(void *helpers) { delete (Helpers *)helpers; }
 
 }

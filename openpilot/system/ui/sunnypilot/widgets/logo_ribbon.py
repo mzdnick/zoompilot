@@ -23,6 +23,7 @@ import ctypes
 import math
 import os
 import sys
+import weakref
 from pathlib import Path
 from typing import NamedTuple
 
@@ -355,8 +356,9 @@ class LogoRibbon:
   def _make_frame(self) -> None:
     """everything that is drawn from. The arrays are filled in place, so that logo_ribbon.cc always finds them"""
     self._lib = ctypes.CDLL(str(_LIB))
-    self._lib.logo_ribbon_draw.argtypes = [ctypes.POINTER(Frame), ctypes.c_int]
-    self._lib.logo_ribbon_draw.restype = None
+    self._lib.logo_ribbon_open.argtypes, self._lib.logo_ribbon_open.restype = [ctypes.c_int], ctypes.c_void_p
+    self._lib.logo_ribbon_draw.argtypes, self._lib.logo_ribbon_draw.restype = [ctypes.c_void_p, ctypes.POINTER(Frame)], None
+    self._lib.logo_ribbon_close.argtypes, self._lib.logo_ribbon_close.restype = [ctypes.c_void_p], None
     assert self._lib.logo_ribbon_frame_size() == ctypes.sizeof(Frame), "logo_ribbon.cc was built from something else"
     f = self.frame = Frame(width=self.width, height=self.height, w=self.w, h=self.h, step=self.step, nodes=NODES, rows=ROWS, cols=COLS, levels=LEVELS,
                            hue_steps=HUE_STEPS, dyes=8, unit=self.unit, camera=CAMERA, light_max=LIGHT_MAX, scale=self.scale,
@@ -443,6 +445,8 @@ class LogoRibbon:
     give("picture", np.zeros((self.h, self.w), np.uint32))
     self.step_ms = room("step_ms", 16)  # test branch only
     f.stride = 4 * self.width
+    self._helpers = self._lib.logo_ribbon_open(min(DRAW_THREADS, os.cpu_count() or 1))
+    weakref.finalize(self, self._lib.logo_ribbon_close, self._helpers)
     self._now = {n: np.ctypeslib.as_array(getattr(f, n)) for n in ("middle", "turn", "floats", "tint", "box_at", "order")}
     self.screen = give("screen", np.full((self.height, self.width, 4), 255, np.uint8))
 
@@ -601,7 +605,7 @@ class LogoRibbon:
     for name, v in (("middle", middle), ("turn", self._turn()), ("floats", self.floats), ("tint", tint), ("box_at", box_at),
                     ("order", np.argsort(self.floats))):
       self._now[name][:] = v
-    self._lib.logo_ribbon_draw(f, min(DRAW_THREADS, os.cpu_count() or 1))
+    self._lib.logo_ribbon_draw(self._helpers, f)
     return onto
 
   def draw(self, t: float) -> None:
