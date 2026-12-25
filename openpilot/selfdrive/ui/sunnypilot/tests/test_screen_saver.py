@@ -274,6 +274,16 @@ class TestLogoRibbon:
     rl.end_drawing()
     np.testing.assert_array_equal(shown, picture.paint_screen(t))
 
+  def test_colors_are_made_a_few_at_a_time(self):
+    """so that no frame waits for them, and all of them before they show"""
+    picture = LogoRibbon(536, 240)
+    t, made = 0.0, picture.hues_made
+    for _ in range(4 * 100):
+      t = _run(picture, .5, dt=.5, t=t)
+      assert picture.hues_made - made <= 2
+      made = picture.hues_made
+      assert made == logo_ribbon.HUE_STEPS or not picture._hue_steps(picture.s).any()
+
   def test_colors_move_on(self):
     picture = LogoRibbon(536, 240)
     t = _run(picture, HUE_HOLD - 1)

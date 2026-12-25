@@ -6,7 +6,8 @@
 // Draws the picture that logo_ribbon.py describes. Python moves the ribbon and the stripes and owns all the
 // memory, and this turns that into pixels. A 3X shows it offroad, where little else runs, so it uses every core.
 //
-// The work is cut into steps, and each step into pieces that whichever thread is free takes next.
+// The work is cut into steps, and each step into pieces that whichever thread is free takes next. A step is over when
+// its pieces are done, so a thread that is slow to start or to wake holds nobody up.
 
 #include <algorithm>
 #include <atomic>
@@ -697,7 +698,7 @@ void screen_row(const Frame &f, const Faces &faces, const Face *turned, int y, u
 
 class Crew {
  public:
-  Crew(const Frame &frame, int threads) : f(frame), n(threads) {
+  explicit Crew(const Frame &frame) : f(frame) {
     turns.resize(f.count[0] + f.count[1]);
     size_t size = 0;
     for (int s = 0; s < STRIPES; s++) {
@@ -709,15 +710,13 @@ class Crew {
     faces.data.resize(size);
   }
 
-  void run() {
+  void run(int threads) {
     std::vector<std::thread> others;
-    std::unique_lock<std::mutex> hold(lock);                                      // until it is known how many there are
-    for (int i = 1; i < n; i++) {
+    for (int i = 1; i < threads; i++) {
       try {
         others.emplace_back([this] {
-          { std::lock_guard<std::mutex> wait(lock); }
 #ifdef __linux__
-          // the UI is kept on one core, and may take these along to it
+          // the UI is kept on one core, and would take these along to it
           cpu_set_t all;
           std::memset(&all, 0xff, sizeof(all));
           sched_setaffinity(0, sizeof(all), &all);
@@ -725,19 +724,18 @@ class Crew {
           work();
         });
       } catch (const std::system_error &) {
-        break;
+        break;                                                                    // those there are will do
       }
     }
-    n = others.size() + 1;
-    hold.unlock();
     work();
     for (auto &t : others) t.join();
   }
 
  private:
   const Frame &f;
-  int n, waiting = 0, step = 0;
-  std::atomic<int> next[16] = {};
+  static constexpr int STEPS = 16;
+  std::atomic<int> next[STEPS] = {}, done[STEPS] = {};
+  std::atomic<bool> over[STEPS] = {};
   std::mutex lock;
   std::condition_variable turn;
   std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
@@ -746,24 +744,33 @@ class Crew {
   std::vector<std::vector<int>> turns;
   std::vector<std::pair<int, int>> face_rows;
 
-  // everyone takes pieces, size at a time, and goes on to the next step together
+  // takes pieces of a step, size at a time, until it is over
   template <typename F>
-  void share(int count, int size, F &&piece) {
-    int now = step;
+  void share(int now, int count, int size, F &&piece) {
     for (int i; (i = next[now].fetch_add(size)) < count;) {
-      for (int k = i; k < std::min(i + size, count); k++) piece(k);
-    }
-    std::unique_lock<std::mutex> hold(lock);
-    if (++waiting == n) {
-      waiting = 0;
-      auto t = std::chrono::steady_clock::now();
+      int end = std::min(i + size, count);
+      for (int k = i; k < end; k++) piece(k);
+      if (done[now].fetch_add(end - i) + end - i < count) continue;
+      auto t = std::chrono::steady_clock::now();                                  // that was the last
       f.step_ms[now] = std::chrono::duration<float, std::milli>(t - began).count();
       began = t;
-      step++;
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        over[now].store(true);
+      }
       turn.notify_all();
-    } else {
-      turn.wait(hold, [&] { return step != now; });
     }
+    // most are over sooner than it takes to fall asleep and wake
+    for (int i = 0; i < 3000 && !over[now].load(); i++) {
+#if defined(__aarch64__)
+      __asm__ volatile("yield");
+#elif defined(__x86_64__)
+      __builtin_ia32_pause();
+#endif
+    }
+    if (over[now].load()) return;
+    std::unique_lock<std::mutex> hold(lock);
+    turn.wait(hold, [&] { return over[now].load(); });
   }
 
   void work() {
@@ -772,20 +779,20 @@ class Crew {
     int w = f.w, h = f.h, sw = w / 4, sh = h / 4, bw = f.box_w, bh = f.box_h, lines = f.count[0] + f.count[1];
     auto layer = [&](int i) { return std::pair(i >= f.count[0], i >= f.count[0] ? i - f.count[0] : i); };
 
-    share(lines, 8, [&](int i) { place_thread(f, layer(i).first, layer(i).second, turns[i]); });
-    share(lines, 4, [&](int i) { light_thread(f, layer(i).first, layer(i).second); });
+    share(0, lines, 8, [&](int i) { place_thread(f, layer(i).first, layer(i).second, turns[i]); });
+    share(1, lines, 4, [&](int i) { light_thread(f, layer(i).first, layer(i).second); });
     // in bands of columns, so that no two add to the same spot
-    int band = std::max(8, w / 16 / 8 * 8), bands = (w + band - 1) / band;
-    share(2 * bands, 1, [&](int i) {
+    int band = std::max(8, w / 32 / 8 * 8), bands = (w + band - 1) / band;
+    share(2, 2 * bands, 1, [&](int i) {
       int l = i % 2, from = i / 2 * band, to = std::min(from + band, w);
       add_threads(f, l, from >> l, to >> l, turns.data() + (l ? f.count[0] : 0));
     });
-    share(h, 8, [&](int r) {
+    share(3, h, 8, [&](int r) {
       float *out = f.total + r * w;
       join_row(f.raw[0], f.raw[1], w, w, h, r, f.soften, out, floats.data());
       for (int x = 0; x < w; x++) out[x] /= 1 + out[x] / f.light_max;
     });
-    share(STRIPES * bh, 8, [&](int i) {
+    share(4, STRIPES * bh, 8, [&](int i) {
       int s = i / bh, r = i % bh, use = f.box_use[s], left = bw / 2 - use, at = s * bw * bh + left, half = s * (bw / 2) * (bh / 2) + left / 2;
       float *front = f.front + at + r * bw, *cut = f.cut + at + r * bw;
       join_row(f.raw_front[0] + at, f.raw_front[1] + half, 2 * use, bw, bh, r, f.soften, front, floats.data());
@@ -800,12 +807,12 @@ class Crew {
         cut[x] *= fade;
       }
     });
-    share(sh, 8, [&](int r) {
+    share(5, sh, 8, [&](int r) {
       shrink(f.total, f.small, w, 4, r, r + 1);
       shrink(f.total, f.half, w, 2, 2 * r, 2 * r + 2);
     });
     int dyes = f.dyed ? 5 : 0;
-    share(2 + 2 * STRIPES + 3 + dyes, 1, [&](int i) {
+    share(6, 2 + 2 * STRIPES + 3 + dyes, 1, [&](int i) {
       if (i == 0) return blur(f.small, f.near, sw, sh, f.kernels[0], f.reach[0], 1, false, map.data());
       if (i == 1) return blur_wide(f, f.small, f.far, sw, sh, 1, 1, 0, 0, false, map.data());
       if ((i -= 2) < 2 * STRIPES) {
@@ -827,7 +834,7 @@ class Crew {
       for (int r = 0; r < sh; r++) soften_row(dyed, sw, sw, sh, r, .25f, out + r * sw, floats.data());
       blur_wide(f, dyed, out, sw, sh, 4, .3f, 1, .3f, true, map.data());
     });
-    share(sh, 8, [&](int r) {
+    share(7, sh, 8, [&](int r) {
       for (int x = r * sw; x < (r + 1) * sw; x++) f.small[x] = .5f * (f.near[x] + f.far[x]);
       if (!f.dyed) return;                                                        // else, as a share of all the light there
       const float *all = f.scratch + r * sw;
@@ -837,12 +844,12 @@ class Crew {
         for (int x = 0; x < sw; x++) out[x] = in[x] / (all[x] + 1e-4f);
       }
     });
-    share(h, 8, [&](int r) { color_row(f, r, floats.data()); });
-    share(face_rows.size(), 2, [&](int i) {
+    share(8, h, 8, [&](int r) { color_row(f, r, floats.data()); });
+    share(9, face_rows.size(), 2, [&](int i) {
       auto [s, r] = face_rows[i];
       paint_row(f, s, r, faces.data.data() + faces.at[s] + (size_t)r * (f.sprite_w[s] / f.step));
     });
-    share(f.height, 16, [&](int y) { screen_row(f, faces, turned.data(), y, pixels.data()); });
+    share(10, f.height, 16, [&](int y) { screen_row(f, faces, turned.data(), y, pixels.data()); });
   }
 };
 
@@ -853,7 +860,7 @@ extern "C" {
 __attribute__((visibility("default"))) int logo_ribbon_frame_size() { return sizeof(Frame); }
 
 __attribute__((visibility("default"))) void logo_ribbon_draw(const Frame *frame, int threads) {
-  Crew(*frame, std::clamp(threads, 1, MAX_THREADS)).run();
+  Crew(*frame).run(std::clamp(threads, 1, MAX_THREADS));
 }
 
 }

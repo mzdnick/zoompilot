@@ -266,8 +266,10 @@ class LogoRibbon:
     self.scale = LEVELS / math.sqrt(LIGHT_MAX * 1.8)
     self.light = ((np.arange(LEVELS) + .5) / self.scale) ** 2
     self.tone8 = np.rint(255 * _tone(self.light)).astype(np.uint8)
-    self.hue, self.hue_time = 0, 0.0
-    self._make_colors()
+    self.hue, self.hue_time, self.hues_made = 0, 0.0, 0
+    self.linear = np.zeros((HUE_STEPS * LEVELS, 3), np.float32)
+    self.colors = np.zeros(HUE_STEPS * LEVELS, np.uint32)
+    self._make_colors(1)
 
     self.unit = LOGO_HEIGHT * self.height / LOGO_UNITS  # screen px per logo unit
     self.soaked = np.zeros((8, ROWS, COLS))  # light taken in, rows down and columns across
@@ -290,16 +292,19 @@ class LogoRibbon:
 
   # ***** color *****
 
-  def _make_colors(self) -> None:
-    """tables from light to the screen's color, stepping from this hue to the next"""
+  def _make_colors(self, steps: int) -> None:
+    """The next few of the tables from light to the screen's color, stepping from this hue to the next. Only the first is
+    needed until the next hue comes in, and all of them at once would hold up a frame"""
     heat = _smoothstep(.35, 3.2, self.light)[:, None]
-    mixed = []
-    for k in np.linspace(0, 1, HUE_STEPS):
+    for i in range(self.hues_made, min(self.hues_made + steps, HUE_STEPS)):
+      k = i / (HUE_STEPS - 1)
       strip, fold = self._hue_at(k)
-      mixed.append((strip * (1 - heat) + fold * heat) * (1 + 1.1 * k * (1 - k)))  # brightest where they meet
-    self.linear = (np.array(mixed) * self.light[:, None]).astype(np.float32).reshape(-1, 3)  # hue steps * levels x rgb
-    rgb = np.rint(255 * _tone(self.linear)).astype(np.uint32)
-    self.colors = (rgb[:, 0] | rgb[:, 1] << 8 | rgb[:, 2] << 16 | 255 << 24).astype(np.uint32)
+      mixed = (strip * (1 - heat) + fold * heat) * (1 + 1.1 * k * (1 - k))         # brightest where they meet
+      here = slice(i * LEVELS, (i + 1) * LEVELS)
+      self.linear[here] = mixed * self.light[:, None]
+      rgb = np.rint(255 * _tone(self.linear[here])).astype(np.uint32)
+      self.colors[here] = rgb[:, 0] | rgb[:, 1] << 8 | rgb[:, 2] << 16 | 255 << 24
+      self.hues_made = i + 1
 
   def _hue_at(self, k: float) -> np.ndarray:
     """this hue, k of the way to the next"""
@@ -459,8 +464,8 @@ class LogoRibbon:
     """moves the colors on, and works out everything the ribbon does to the stripes"""
     self.hue_time += dt
     if self.hue_time > HUE_HOLD + HUE_TRAVEL:
-      self.hue, self.hue_time = (self.hue + 1) % len(HUES), 0.0
-      self._make_colors()
+      self.hue, self.hue_time, self.hues_made = (self.hue + 1) % len(HUES), 0.0, 0
+    self._make_colors(2 if self.hue_time < HUE_HOLD - 1 else HUE_STEPS)
 
     self._place(t)
     strip = strip_at(self.start + t, self.s)
