@@ -342,6 +342,10 @@ class Device(DeviceSP):
     if self._override_interactive_timeout is not None:
       return self._override_interactive_timeout
 
+    # test branch only: offroad, the screen saver starts after a minute, whatever the UI timeout setting
+    if not ui_state.ignition:
+      return 60
+
     if gui_app.sunnypilot_ui() and ui_state.custom_interactive_timeout != 0:
       return ui_state.custom_interactive_timeout
 
