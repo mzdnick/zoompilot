@@ -4,6 +4,9 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+import os
+import time
+
 import numpy as np
 import pytest
 import raylib_nb as rl
@@ -273,6 +276,33 @@ class TestLogoRibbon:
     shown = rl.cpu.screen()[::-1].copy()
     rl.end_drawing()
     np.testing.assert_array_equal(shown, picture.paint_screen(t))
+
+  @pytest.mark.skipif(not hasattr(os, "sched_setaffinity") or len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
+  def test_threads_leave_the_core_the_ui_is_kept_on(self, monkeypatch):
+    """the UI is realtime on a core of its own, and threads that stay there never get to help"""
+    picture = LogoRibbon(2160, 1080)
+    t = _run(picture, 10)
+    monkeypatch.setattr(logo_ribbon.os, "cpu_count", lambda: 2)
+
+    def busy() -> float:
+      """how many cores were at work, on average"""
+      wall, cpu = time.perf_counter(), time.process_time()
+      for _ in range(40):
+        picture.paint_screen(t)
+      return (time.process_time() - cpu) / (time.perf_counter() - wall)
+
+    cores = os.sched_getaffinity(0)
+    policy, param = os.sched_getscheduler(0), os.sched_getparam(0)
+    try:
+      os.sched_setaffinity(0, {max(cores)})
+      try:
+        os.sched_setscheduler(0, os.SCHED_FIFO | os.SCHED_RESET_ON_FORK, os.sched_param(53))
+      except PermissionError:
+        pytest.skip("may not go realtime here")
+      assert busy() > 1.4
+    finally:
+      os.sched_setscheduler(0, policy, param)
+      os.sched_setaffinity(0, cores)
 
   def test_colors_are_made_a_few_at_a_time(self):
     """so that no frame waits for them, and all of them before they show"""

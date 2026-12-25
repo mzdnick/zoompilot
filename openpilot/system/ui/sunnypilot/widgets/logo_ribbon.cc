@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 #ifdef __linux__
+#include <pthread.h>
 #include <sched.h>
 #endif
 
@@ -714,15 +715,14 @@ class Crew {
     std::vector<std::thread> others;
     for (int i = 1; i < threads; i++) {
       try {
-        others.emplace_back([this] {
+        others.emplace_back([this] { work(); });
 #ifdef __linux__
-          // the UI is kept on one core, and would take these along to it
-          cpu_set_t all;
-          std::memset(&all, 0xff, sizeof(all));
-          sched_setaffinity(0, sizeof(all), &all);
+        // The UI is kept on one core, where a new thread starts too. It has to be moved from here: the UI is realtime
+        // and busy, so there it would not get to run at all
+        cpu_set_t all;
+        std::memset(&all, 0xff, sizeof(all));
+        pthread_setaffinity_np(others.back().native_handle(), sizeof(all), &all);
 #endif
-          work();
-        });
       } catch (const std::system_error &) {
         break;                                                                    // those there are will do
       }
