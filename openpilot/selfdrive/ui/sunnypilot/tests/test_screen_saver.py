@@ -47,10 +47,12 @@ def _carried(picture: LogoRibbon, threads: Threads) -> np.ndarray:
 
 class TestLogoRibbon:
   def test_stripes_make_the_logo(self):
-    """a Z that fills its height, with even slants and room between the stripes, each thicker than the last"""
+    """a Z that fills its height, with even slants and room between the stripes, each thicker than the one
+    above it, down to a thin one under the red"""
     top, bottom = STRIPES.middle[:, 1] - STRIPES.half_h, STRIPES.middle[:, 1] + STRIPES.half_h
     np.testing.assert_allclose([top[0], bottom[-1]], [-LOGO_UNITS / 2, LOGO_UNITS / 2], atol=.01)
-    assert (np.diff(STRIPES.half_h) > 0).all() and (top[1:] - bottom[:-1] > 6).all()
+    assert (np.diff(STRIPES.half_h[:7]) > 0).all() and STRIPES.half_h[2] < STRIPES.half_h[7] < STRIPES.half_h[3]
+    assert (top[1:] - bottom[:-1] > 6).all()
     left, right = (STRIPES.middle[:, 0] + side * STRIPES.half_w for side in (-1, 1))
     np.testing.assert_allclose([left.min() - STRIPES.slant[-1] * STRIPES.half_h[-1], right.max() + STRIPES.slant[0] * STRIPES.half_h[0]],
                                [-269, 269], atol=1)

@@ -49,12 +49,13 @@ LEVELS = 4096                     # entries in the light to color table
 # ***** logo, in its own units: 442 high *****
 LOGO_UNITS = 442.0
 LOGO_HEIGHT = 0.68                # of the screen
-GROWTH = 1.17                     # each stripe is this many times as thick as the one above it
+GROWTH = 1.13                     # each stripe is this many times as thick as the one above it
+LAST = 2                          # but the last is only as thick as this one, counted from 0: a line under the red
 BAR, SHORT = 460.0, 199.0         # length of the two stripes at the top and at the bottom, and of the four between
 GAP = 12.0                        # between stripes, a little less at the top and more at the bottom
 LEAN = 0.17633                    # tan 10 degrees
 CORNER = 6.0
-ROOM = 1.24, 1.08                 # a stripe's sprite is this many times its size, across and up, for it to lean into
+ROOM = 1.24, 1.12                 # a stripe's sprite is this many times its size, across and up, for it to lean into
 
 
 class Stripes(NamedTuple):
@@ -66,7 +67,7 @@ class Stripes(NamedTuple):
 
 
 def _stripes() -> Stripes:
-  thick = GROWTH ** np.arange(8.0)
+  thick = GROWTH ** np.append(np.arange(7.0), LAST)
   edges = LOGO_UNITS * np.append(0, np.cumsum(thick) / thick.sum())
   gaps = GAP * (.7 + .6 * edges / LOGO_UNITS)
   gaps[[0, -1]] = 0
@@ -98,7 +99,7 @@ SPREAD = 700.0                    # logo units squared per s
 HALO = 0.16                       # how strongly a lit stripe lights the air around it
 
 # ***** how they act on each other *****
-HOME = np.linspace(-.075, .075, 8)  # each stripe's depth from the logo's middle: the thin ones far back, the thick ones near
+HOME = np.linspace(-.075, .075, 8)  # each stripe's depth from the logo's middle: the top one far back, the bottom one near
 DEPTH = 0.12                      # how far from there it may float
 WANDER = 7.0, 16.0                # s before it leaves for another depth. One that goes dark leaves at once
 WANDER_PACE = 0.9                 # how fast it gets there
