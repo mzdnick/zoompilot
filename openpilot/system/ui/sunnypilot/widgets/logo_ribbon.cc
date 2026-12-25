@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -64,6 +65,7 @@ struct Frame {
   float *small, *near, *far, *share, *glow, *scratch;
   uint32_t *picture;
   uint8_t *screen;                     // rgba, rows top down
+  float *step_ms;                      // test branch only: how long each step took
 };
 
 inline float smoothstep(float a, float b, float x) {
@@ -674,6 +676,7 @@ class Crew {
   std::atomic<int> next[16] = {};
   std::mutex lock;
   std::condition_variable turn;
+  std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
   Faces faces;
   std::vector<Face> turned;
   std::vector<std::pair<int, int>> face_rows;
@@ -688,6 +691,9 @@ class Crew {
     std::unique_lock<std::mutex> hold(lock);
     if (++waiting == n) {
       waiting = 0;
+      auto t = std::chrono::steady_clock::now();
+      f.step_ms[now] = std::chrono::duration<float, std::milli>(t - began).count();
+      began = t;
       step++;
       turn.notify_all();
     } else {

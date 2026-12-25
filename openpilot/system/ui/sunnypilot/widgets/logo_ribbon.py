@@ -231,7 +231,7 @@ class Frame(ctypes.Structure):
     *((n, _array) for n in "outline surface shade lit paint spots hues dither linear colors tone8".split()),
     ("kernels", _array * 4), ("reach", _int * 4), ("halo_share", _float * 2),
     *((n, _array * 2) for n in "lines raw raw_front raw_cut raw_dyed".split()),
-    *((n, _array) for n in "total half front cut small_front small_cut soft_front soft_cut small near far share glow scratch picture screen".split()),
+    *((n, _array) for n in "total half front cut small_front small_cut soft_front soft_cut small near far share glow scratch picture screen step_ms".split()),
   ]
 
 
@@ -429,6 +429,7 @@ class LogoRibbon:
       room(f"small_{name}", 8, f.box_h // 4, f.box_w // 4)
       room(f"soft_{name}", 8, f.box_h // 4, f.box_w // 4)
     give("picture", np.zeros((self.h, self.w), np.uint32))
+    self.step_ms = room("step_ms", 16)  # test branch only
     self.screen = give("screen", np.full((self.height, self.width, 4), 255, np.uint8))
 
   def _place(self, t: float) -> None:
