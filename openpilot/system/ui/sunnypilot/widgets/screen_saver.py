@@ -23,30 +23,46 @@ class FrameTimes:
   """test branch only: how fast the screen saver runs, and what its time goes to. Averaged over a second"""
   STEPS = ("place", "light", "add", "join", "boxes", "shrink", "blurs", "share", "color", "faces", "screen")
 
+  flip = 0.0  # showing the last frame, with any wait for the screen
+
   def __init__(self):
+    if not hasattr(rl.end_drawing, "timed"):
+      end = rl.end_drawing
+
+      def end_drawing():
+        start = time.perf_counter()
+        end()
+        FrameTimes.flip = time.perf_counter() - start
+      end_drawing.timed = True  # type: ignore[attr-defined]
+      rl.end_drawing = end_drawing
     self._frames: deque[tuple] = deque(maxlen=20)
     self._last, self._next, self._lines = 0.0, 0.0, ["measuring"]
 
   def add(self, start: float, moved: float, drawn: float, step_ms) -> None:
     if self._last:
-      self._frames.append((start - self._last, moved - start, drawn - moved, *step_ms[:len(self.STEPS)]))
+      self._frames.append((start - self._last, moved - start, drawn - moved, self.flip, *step_ms[:len(self.STEPS)]))
     self._last = start
     if start < self._next or len(self._frames) < 5:
       return
     self._next = start + 1
-    gap, move, draw, *steps = (sum(v) / len(self._frames) for v in zip(*self._frames, strict=True))
+    gap, move, draw, flip, *steps = (sum(v) / len(self._frames) for v in zip(*self._frames, strict=True))
     worst = max(f[0] for f in self._frames)
     speeds = []
+    try:
+      on = Path("/sys/devices/system/cpu/online").read_text().strip()
+    except OSError:
+      on = "?"
     for cpu in range(8):
       try:
         speeds.append(f"{int(Path(f'/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq').read_text()) / 1e6:.1f}")
       except (OSError, ValueError):
-        speeds.append("off")
+        speeds.append("-")
     self._lines = [
       f"{1 / gap:.1f} fps, worst frame {worst * 1e3:.0f} ms",
-      f"move {move * 1e3:.1f}  c++ {sum(steps):.1f}  python and copy {draw * 1e3 - sum(steps):.1f}  rest {(gap - move - draw) * 1e3:.1f} ms",
+      f"move {move * 1e3:.1f}  c++ {sum(steps):.1f}  " +
+      f"python {draw * 1e3 - sum(steps):.1f}  flip {flip * 1e3:.1f}  rest {(gap - move - draw - flip) * 1e3:.1f} ms",
       "  ".join(f"{n} {v:.1f}" for n, v in zip(self.STEPS, steps, strict=True)),
-      "GHz " + " ".join(speeds),
+      f"cores on {on}  GHz " + " ".join(speeds),
     ]
 
   def draw(self, rect: rl.Rectangle) -> None:
