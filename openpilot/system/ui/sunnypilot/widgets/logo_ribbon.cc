@@ -4,7 +4,7 @@
 // See the LICENSE.md file in the root directory for more details.
 //
 // Draws the picture that logo_ribbon.py describes. Python moves the ribbon and the stripes and owns all the
-// memory, and this turns that into pixels: offroad the UI only has the four small cores, so it uses them all.
+// memory, and this turns that into pixels. A 3X shows it offroad, where little else runs, so it uses every core.
 //
 // The work is cut into steps, and each step into pieces that whichever thread is free takes next.
 
@@ -41,7 +41,7 @@ struct Frame {
   float outline_step, surface_step, unit, camera, light_max, scale, soften, strip_width;
   // where things are now
   float depth, over_stripe, clear_body, clear_core, halo;
-  int32_t box_at[STRIPES][2], order[STRIPES];
+  int32_t box_at[STRIPES][2], order[STRIPES], box_use[STRIPES];  // the last: how far from its middle a box is used, across
   float middle[STRIPES][2], turn[STRIPES][2], floats[STRIPES], tint[STRIPES][3];
   // what never changes about each stripe
   float slant[STRIPES], cell_w[STRIPES], cell_h[STRIPES], metal[STRIPES], body[STRIPES][3], core[STRIPES][3], dye[STRIPES][3];
@@ -56,21 +56,46 @@ struct Frame {
   const float *linear;                 // hue steps x levels x rgb
   const uint32_t *colors;
   const uint8_t *tone8;
-  const float *kernels[4];             // near, far, and the halo's two. Halves, from the middle out. The second of each is for a map half the size
-  int32_t reach[4];
+  // near, and for maps half the size: far, the halo's two, and near. Halves, from the middle out
+  const float *kernels[5];
+  int32_t reach[5];
   float halo_share[2];
   // work: lines is 8 x threads x nodes for x, y, z, light, and dye
   float *lines[2], *raw[2], *raw_front[2], *raw_cut[2], *raw_dyed[2];
   float *total, *half, *front, *cut, *small_front, *small_cut, *soft_front, *soft_cut;
   float *small, *near, *far, *share, *glow, *scratch;
   uint32_t *picture;
-  uint8_t *screen;                     // rgba, rows top down
+  uint8_t *screen;                     // rgba. A row is stride bytes after the one above it, or before it
+  int64_t stride;
   float *step_ms;                      // test branch only: how long each step took
 };
 
 inline float smoothstep(float a, float b, float x) {
   float k = std::clamp((x - a) / (b - a), 0.f, 1.f);
   return k * k * (3 - 2 * k);
+}
+
+// quick ones, good to about 1 in 1000, that the compiler can do several of at a time
+inline float quick_sin(float x) {
+  x *= .15915494f;                                                                // turns
+  x -= std::floor(x + .5f);
+  float y = x * (8 - 16 * std::fabs(x));
+  return y * (.775f + .225f * std::fabs(y));
+}
+
+inline float quick_log2(float x) {
+  union { float f; int32_t i; } v = {x};
+  float e = (v.i >> 23) - 127;
+  v.i = (v.i & 0x7fffff) | 0x3f800000;
+  float m = v.f;
+  return e + ((-.33582878f * m + 2) * m - 1.65871022f);
+}
+
+inline float quick_exp2(float x) {
+  x = std::max(x, -126.f);
+  float whole = std::floor(x), k = x - whole;
+  union { int32_t i; float f; } v = {((int32_t)whole + 127) << 23};
+  return v.f * (1 + k * (.6951786f + k * (.2276772f + k * .0779885f)));
 }
 
 inline float mix(float a, float b, float k) { return a + (b - a) * k; }
@@ -96,8 +121,8 @@ inline float look(const float *a, const Spot &s, int w) {
 
 // ***** ribbon *****
 
-// where a layer's thread runs on its map, and at what depth
-void place_thread(const Frame &f, int layer, int i) {
+// where a layer's thread runs on its map, and at what depth. Returns the nodes where it doubles back, and its last
+void place_thread(const Frame &f, int layer, int i, std::vector<int> &turns) {
   int n = f.nodes, w = f.w >> layer, h = f.h >> layer;
   float *line = f.lines[layer] + 8 * n * i, *x = line, *y = line + n, *z = line + 2 * n;
   float c = f.u[layer][i] - .5f, bend = 4 * c * c - .35f, mid_x = w / 2.f - .5f, mid_y = h / 2.f - .5f, size = h * f.camera;
@@ -110,6 +135,11 @@ void place_thread(const Frame &f, int layer, int i) {
     y[j] = mid_y - py * k;
     z[j] = pz;
   }
+  turns.clear();
+  for (int j = 1; j < n - 1; j++) {
+    if ((x[j + 1] >= x[j]) != (x[j] >= x[j - 1])) turns.push_back(j);
+  }
+  turns.push_back(n - 1);
 }
 
 // how bright it is along its length, and the paint it carries
@@ -120,16 +150,18 @@ void light_thread(const Frame &f, int layer, int i) {
   const float *xa = f.lines[layer] + 8 * n * a, *xb = f.lines[layer] + 8 * n * b, *ya = xa + n, *yb = xb + n;
   float per_u = (float)count / (b - a), size = f.strength[layer] * h, uneven = f.uneven[layer], gain = f.gain[layer][i];
   float pace = f.pace[layer][i], phase = f.phase[layer][i];
-  for (int j = 0; j < n; j++) {
-    int p = std::max(j - 1, 0), q = std::min(j + 1, n - 1);
-    float dx = (x[q] - x[p]) / (q - p), dy = (y[q] - y[p]) / (q - p);
-    float apart = std::fabs((xb[j] - xa[j]) * dy - (yb[j] - ya[j]) * dx) * per_u / std::max(std::sqrt(dx * dx + dy * dy), 1e-6f);
-    float shimmer = .65f + .35f * uneven * std::sin(pace * j / (n - 1) + phase);
-    float v = gain * shimmer * f.run[j] * (.75f + .35f * z[j]) * size;
+  float most = std::log2(6.5f), room = f.strip_width * h, inv_n = 1.f / (n - 1), per_step = 1.f / step;
+  auto at_node = [&](int j, int p, int q, float per) {
+    float dx = (x[q] - x[p]) * per, dy = (y[q] - y[p]) * per;
+    float apart = std::max(std::fabs((xb[j] - xa[j]) * dy - (yb[j] - ya[j]) * dx) * per_u / std::sqrt(dx * dx + dy * dy + 1e-12f), 1e-3f);
+    float shimmer = .65f + .35f * uneven * quick_sin(pace * j * inv_n + phase);
     // packed threads fill the gaps between them, and shine a little more than their sum
-    v *= std::pow(std::min(f.strip_width * h / std::max(apart, 1e-3f), 6.5f), .12f);
-    light[j] = v * (1 + .55f * uneven * smoothstep(.35f, .95f, count / std::max(apart * step, 1e-3f)));
-  }
+    float fills = quick_exp2(.12f * std::min(quick_log2(room / apart), most));
+    light[j] = gain * shimmer * f.run[j] * (.75f + .35f * z[j]) * size * fills * (1 + .55f * uneven * smoothstep(.35f, .95f, count * per_step / apart));
+  };
+  at_node(0, 0, 1, 1);
+  for (int j = 1; j < n - 1; j++) at_node(j, j - 1, j + 1, .5f);
+  at_node(n - 1, n - 2, n - 1, 1);
   if (f.dyed) {
     float *amount = line + 4 * n;
     std::memset(amount, 0, 4 * n * sizeof(float));
@@ -152,17 +184,18 @@ void light_thread(const Frame &f, int layer, int i) {
 }
 
 // adds up a layer's light in columns from..to of its map
-void add_threads(const Frame &f, int layer, int from, int to) {
+void add_threads(const Frame &f, int layer, int from, int to, const std::vector<int> *turns) {
   int n = f.nodes, w = f.w >> layer, h = f.h >> layer, tall = f.box_h >> layer, wide = f.box_w >> layer;
   int block = 4 >> layer, small_w = f.w / 4;
   float *total = f.raw[layer], *dyed = f.raw_dyed[layer], per_block = 1.f / (block * block);
   for (int r = 0; r < h; r++) std::memset(total + r * w + from, 0, (to - from) * sizeof(float));
-  int left[STRIPES], up[STRIPES];
+  int left[STRIPES], up[STRIPES], here[STRIPES], boxes_here = 0;                  // the boxes that reach into these columns
   for (int s = 0; s < STRIPES; s++) {
     left[s] = f.box_at[s][0] >> layer;
     up[s] = f.box_at[s][1] >> layer;
-    int a = std::clamp(from - left[s], 0, wide), b = std::clamp(to - left[s], 0, wide);
+    int use = f.box_use[s] >> layer, a = std::clamp(from - left[s], wide / 2 - use, wide / 2 + use), b = std::clamp(to - left[s], wide / 2 - use, wide / 2 + use);
     if (b <= a) continue;
+    here[boxes_here++] = s;
     for (float *map : {f.raw_front[layer], f.raw_cut[layer]}) {
       for (int r = 0; r < tall; r++) std::memset(map + (s * tall + r) * wide + a, 0, (b - a) * sizeof(float));
     }
@@ -174,10 +207,9 @@ void add_threads(const Frame &f, int layer, int from, int to) {
   for (int i = 0; i < f.count[layer]; i++) {
     const float *line = f.lines[layer] + 8 * n * i, *x = line, *y = line + n, *z = line + 2 * n, *light = line + 3 * n, *dye = line + 4 * n;
     // Walk the thread a column at a time. It doubles back where the strip turns away
-    for (int a = 0; a < n - 1;) {
+    int a = 0;
+    for (int b : turns[i]) {
       bool right = x[a + 1] >= x[a];
-      int b = a + 1;
-      while (b < n - 1 && (x[b + 1] >= x[b]) == right) b++;
       int j = right ? a : b, dir = right ? 1 : -1, last = right ? b : a;
       int first = std::max(0, (int)std::ceil(x[j])), end = std::min(w, (int)std::floor(x[last]) + 1);  // of the whole run
       int lo = std::max(from, first), hi = std::min(to, end);
@@ -185,10 +217,19 @@ void add_threads(const Frame &f, int layer, int from, int to) {
       a = b;
       if (hi <= lo) continue;
 
+      for (int skip = 64 * dir; skip; skip /= 2) {                                 // on to the first column
+        while ((last - j - skip) * dir > 0 && x[j + skip] < lo - 1) j += skip;
+      }
+      int known = -1;
+      float per_gap = 0;
       auto height = [&](int col, int &at, float &part) {
         while (at + dir != last && x[at + dir] < col) at += dir;
-        float gap = x[at + dir] - x[at];
-        part = gap > 1e-6f ? std::clamp((col - x[at]) / gap, 0.f, 1.f) : 0.f;
+        if (at != known) {
+          float gap = x[at + dir] - x[at];
+          per_gap = gap > 1e-6f ? 1 / gap : 0;
+          known = at;
+        }
+        part = std::clamp((col - x[at]) * per_gap, 0.f, 1.f);
         return mix(y[at], y[at + dir], part);
       };
       float part, next_part = 0, row, next = height(lo, j, next_part), before = next;
@@ -210,28 +251,33 @@ void add_threads(const Frame &f, int layer, int from, int to) {
 
         // it covers the rows up to its neighbors' halfway points, in finer steps where the thread is steep
         int parts = std::clamp((int)std::ceil(std::fabs(rise)), 1, 40);
-        amount /= parts;
+        float per_part = 1;
+        if (parts > 1) {
+          per_part = 1.f / parts;
+          amount *= per_part;
+        }
         float front[STRIPES], cut[STRIPES];
         int in[STRIPES], boxes = 0;
-        for (int s = 0; s < STRIPES; s++) {
-          if (col < left[s] || col >= left[s] + wide) continue;
+        float highest = row - std::fabs(rise), lowest = row + std::fabs(rise) + 1;
+        for (int k = 0; k < boxes_here; k++) {
+          int s = here[k], use = f.box_use[s] >> layer, across = col - left[s] - wide / 2;
           float away = depth - f.floats[s];
-          if (away < -.055f) continue;
+          if (away < -.055f || across < -use || across >= use || lowest < up[s] || highest > up[s] + tall) continue;
           in[boxes] = s;
           front[boxes] = amount * smoothstep(-.03f, .03f, away);
-          cut[boxes++] = std::fabs(away) < .055f ? amount * std::exp(-(away / .016f) * (away / .016f)) : 0;
+          cut[boxes++] = std::fabs(away) < .055f ? amount * quick_exp2(away * away * -5635.5f) : 0;
         }
         float carried[4];
         if (f.dyed) for (int c = 0; c < 4; c++) carried[c] = mix(dye[c * n + at], dye[c * n + to_node], part) * amount * per_block;
 
         for (int p = 0; p < parts; p++) {
-          float at_row = row + rise * ((p + .5f) / parts - .5f);
+          float at_row = row + rise * ((p + .5f) * per_part - .5f);
           if (at_row <= 0 || at_row >= h - 1) continue;
           int top = (int)at_row;
           float low = at_row - top, high = 1 - low;
-          float *here = total + top * w + col;
-          here[0] += amount * high;
-          here[w] += amount * low;
+          float *at_spot = total + top * w + col;
+          at_spot[0] += amount * high;
+          at_spot[w] += amount * low;
           for (int k = 0; k < boxes; k++) {
             int s = in[k], r = top - up[s];
             if (r < 0 || r >= tall - 1) continue;
@@ -258,14 +304,13 @@ void add_threads(const Frame &f, int layer, int from, int to) {
 }
 
 // one row of a map where each value gives k of itself to the one on either side, down and then across
-void soften_row(const float *a, int w, int h, int r, float k, float *out, float *row) {
-  const float *mid = a + r * w, *above = r > 0 ? mid - w : nullptr, *below = r < h - 1 ? mid + w : nullptr;
-  for (int x = 0; x < w; x++) row[x] = mid[x] * (1 - 2 * k);
-  if (above) for (int x = 0; x < w; x++) row[x] += above[x] * k;
-  if (below) for (int x = 0; x < w; x++) row[x] += below[x] * k;
-  out[0] = row[0] * (1 - 2 * k) + row[1] * k;
-  for (int x = 1; x < w - 1; x++) out[x] = row[x] * (1 - 2 * k) + (row[x - 1] + row[x + 1]) * k;
-  out[w - 1] = row[w - 1] * (1 - 2 * k) + row[w - 2] * k;
+void soften_row(const float *a, int w, int stride, int h, int r, float k, float *out, float *row) {
+  const float *mid = a + r * stride, *above = r > 0 ? mid - stride : mid, *below = r < h - 1 ? mid + stride : mid;
+  float share_above = r > 0 ? k : 0, share_below = r < h - 1 ? k : 0, keep = 1 - 2 * k;
+  for (int x = 0; x < w; x++) row[x] = mid[x] * keep + above[x] * share_above + below[x] * share_below;
+  out[0] = row[0] * keep + row[1] * k;
+  for (int x = 1; x < w - 1; x++) out[x] = row[x] * keep + (row[x - 1] + row[x + 1]) * k;
+  out[w - 1] = row[w - 1] * keep + row[w - 2] * k;
 }
 
 // one row of a map n times larger, evenly graded between the values
@@ -277,28 +322,37 @@ void grow_row(const float *a, int w, int h, int n, int r, float *out, float *row
   for (int x = 0; x < w; x++) row[x + 1] = mix(p[x], q[x], k);
   row[0] = row[1];
   row[w + 1] = row[w];
+  const float *at_mid = row + 1, *before = row, *after = row + 2;
+  if (n == 4) {
+    for (int x = 0; x < w; x++) {
+      float mid = at_mid[x], to_left = before[x] - mid, to_right = after[x] - mid;
+      out[4 * x] = mid + .375f * to_left;
+      out[4 * x + 1] = mid + .125f * to_left;
+      out[4 * x + 2] = mid + .125f * to_right;
+      out[4 * x + 3] = mid + .375f * to_right;
+    }
+    return;
+  }
   for (int i = 0; i < n; i++) {
-    float s = (i + .5f) / n - .5f, t = std::fabs(s);
-    const float *side = s > 0 ? row + 2 : row;
-    for (int x = 0; x < w; x++) out[x * n + i] = row[x + 1] * (1 - t) + side[x] * t;
+    float side_at = (i + .5f) / n - .5f, t = std::fabs(side_at);
+    const float *side = side_at > 0 ? after : before;
+    for (int x = 0; x < w; x++) out[x * n + i] = at_mid[x] * (1 - t) + side[x] * t;
   }
 }
 
 // a map's loose and silk layers together
-void join_row(const float *loose, const float *silk, int w, int h, int r, float k, float *out, float *work) {
+void join_row(const float *loose, const float *silk, int w, int stride, int h, int r, float k, float *out, float *work) {
   // silk is softened by the rows it needs
   int sw = w / 2, sh = h / 2;
-  float *a = work, *b = work + w + 8, *row = b + w + 8;
-  float at = (r + .5f) / 2 - .5f;
+  float *a = work, *b = work + w + 8, *row = b + w + 8, *half = row + w + 8, at = (r + .5f) / 2 - .5f;
   int top = (int)std::floor(at);
   float share = at - top;
-  soften_row(silk, sw, sh, std::clamp(top, 0, sh - 1), .25f, a, row);
-  soften_row(silk, sw, sh, std::clamp(top + 1, 0, sh - 1), .25f, b, row);
-  float *half = row + w + 8;
+  soften_row(silk, sw, stride / 2, sh, std::clamp(top, 0, sh - 1), .25f, a, row);
+  soften_row(silk, sw, stride / 2, sh, std::clamp(top + 1, 0, sh - 1), .25f, b, row);
   for (int x = 0; x < sw; x++) half[x + 1] = mix(a[x], b[x], share);
   half[0] = half[1];
   half[sw + 1] = half[sw];
-  soften_row(loose, w, h, r, k, out, row);
+  soften_row(loose, w, stride, h, r, k, out, row);
   for (int x = 0; x < sw; x++) {
     out[2 * x] += .75f * half[x + 1] + .25f * half[x];
     out[2 * x + 1] += .75f * half[x + 1] + .25f * half[x + 2];
@@ -317,42 +371,47 @@ void shrink(const float *a, float *out, int w, int n, int from, int to) {
   }
 }
 
-// a wide soft blur. Light past the edge is lost
+// a soft blur. Light past the edge is lost
 void blur(const float *a, float *out, int w, int h, const float *kernel, int reach, float gain, bool add, float *work) {
   for (int r = 0; r < h; r++) {
     float *row = work + r * w;
-    for (int x = 0; x < w; x++) row[x] = kernel[0] * a[r * w + x];
+    const float *mid = a + r * w;
+    for (int x = 0; x < w; x++) row[x] = kernel[0] * mid[x];
     for (int k = 1; k <= reach; k++) {
-      if (r >= k) for (int x = 0; x < w; x++) row[x] += kernel[k] * a[(r - k) * w + x];
-      if (r + k < h) for (int x = 0; x < w; x++) row[x] += kernel[k] * a[(r + k) * w + x];
+      bool above = r >= k, below = r + k < h;
+      if (!above && !below) break;
+      const float *p = above ? mid - k * w : mid + k * w, *q = below ? mid + k * w : p;
+      float share = kernel[k], other = above && below ? share : 0;
+      for (int x = 0; x < w; x++) row[x] += share * p[x] + other * q[x];
     }
   }
-  std::vector<float> line(w);
+  std::vector<float> line(w + 2 * reach);                                         // with nothing on either side
   for (int r = 0; r < h; r++) {
-    const float *row = work + r * w;
-    for (int x = 0; x < w; x++) line[x] = kernel[0] * row[x];
-    for (int k = 1; k <= std::min(reach, w - 1); k++) {
-      for (int x = k; x < w; x++) line[x] += kernel[k] * row[x - k];
-      for (int x = 0; x < w - k; x++) line[x] += kernel[k] * row[x + k];
+    float *to = out + r * w, *mid = line.data() + reach, first = gain * kernel[0];
+    std::memcpy(mid, work + r * w, w * sizeof(float));
+    if (!add) std::memset(to, 0, w * sizeof(float));
+    for (int x = 0; x < w; x++) to[x] += first * mid[x];
+    int k = 1;
+    for (; k + 1 <= reach; k += 2) {
+      float share = gain * kernel[k], next = gain * kernel[k + 1];
+      for (int x = 0; x < w; x++) to[x] += share * (mid[x - k] + mid[x + k]) + next * (mid[x - k - 1] + mid[x + k + 1]);
     }
-    float *to = out + r * w;
-    if (add) for (int x = 0; x < w; x++) to[x] += gain * line[x];
-    else for (int x = 0; x < w; x++) to[x] = gain * line[x];
+    if (k <= reach) for (int x = 0; x < w; x++) to[x] += gain * kernel[k] * (mid[x - k] + mid[x + k]);
   }
 }
 
-// the same for a kernel so wide that half the map's size will do. It is given for that size
-void blur_wide(const float *a, float *out, int w, int h, const float *kernel, int reach, float gain, bool add, float *work) {
+// the sum of two blurs so wide that half the map's size will do. Their kernels are given for that size
+void blur_wide(const Frame &f, const float *a, float *out, int w, int h, int k, float gain, int k2, float gain2, bool add, float *work) {
   int hw = w / 2, hh = h / 2;
-  float *half = work + w * h, *row = half + hw * hh;
+  float *half = work + w * h, *sum = half + hw * hh, *row = sum + hw * hh, *line = row + w + 8;
   shrink(a, half, w, 2, 0, hh);
-  blur(half, half, hw, hh, kernel, reach, 1, false, work);
-  std::vector<float> line(w);
+  blur(half, sum, hw, hh, f.kernels[k], f.reach[k], gain, false, work);
+  if (gain2 > 0) blur(half, sum, hw, hh, f.kernels[k2], f.reach[k2], gain2, true, work);
   for (int r = 0; r < h; r++) {
     float *to = out + r * w;
-    grow_row(half, hw, hh, 2, r, line.data(), row);
-    if (add) for (int x = 0; x < w; x++) to[x] += gain * line[x];
-    else for (int x = 0; x < w; x++) to[x] = gain * line[x];
+    grow_row(sum, hw, hh, 2, r, line, row);
+    if (add) for (int x = 0; x < w; x++) to[x] += line[x];
+    else std::memcpy(to, line, w * sizeof(float));
   }
 }
 
@@ -364,11 +423,10 @@ inline float tone(float light) {
 
 void color_row(const Frame &f, int r, float *work) {
   int w = f.w, sw = w / 4, sh = f.h / 4;
-  float *near = work, *far = near + w, *light = far + w, *row = light + w, *mine = row + w, *paint = mine + w, *glow = paint + 3 * w;
-  grow_row(f.near, sw, sh, 4, r, near, row);
-  grow_row(f.far, sw, sh, 4, r, far, row);
+  float *light = work, *row = light + w, *mine = row + w, *paint = mine + w, *glow = paint + 3 * w, *sum = glow + w;
+  grow_row(f.small, sw, sh, 4, r, light, row);
   const float *total = f.total + r * w;
-  for (int x = 0; x < w; x++) light[x] = total[x] + .5f * (near[x] + far[x]);
+  for (int x = 0; x < w; x++) light[x] += total[x];
 
   // each stripe's shadow falls on what is behind it, and not on what is in front
   for (int s = 0; s < STRIPES; s++) {
@@ -376,7 +434,8 @@ void color_row(const Frame &f, int r, float *work) {
     if (at < 0 || at >= 2 * f.shade_h) continue;
     const float *shade = f.shade + (s * 2 * f.shade_h + at) * 2 * f.shade_w - (cx - f.shade_w);
     const float *front = f.front + (s * f.box_h + r - f.box_at[s][1]) * f.box_w - f.box_at[s][0];
-    for (int x = std::max(cx - f.shade_w, 0); x < std::min(cx + f.shade_w, w); x++) {
+    int use = std::min(f.shade_w, f.box_use[s]);
+    for (int x = std::max(cx - use, 0); x < std::min(cx + use, w); x++) {
       light[x] *= 1 - shade[x] * (1 - std::min(front[x] / std::max(total[x], 1e-3f), 1.f));
     }
   }
@@ -384,29 +443,33 @@ void color_row(const Frame &f, int r, float *work) {
   const float *dither = f.dither + r * w, *other = f.dither + (f.h - 1 - r) * w;
   uint32_t *out = f.picture + r * w;
   int top = f.levels - 1;
-  bool dyed = f.dyed;
-  if (dyed) {
+  int from = w, to = 0;                                                           // where the light has taken on paint
+  if (f.dyed) {
     grow_row(f.share, sw, sh, 4, r, mine, row);
-    for (int c = 0; c < 3; c++) grow_row(f.share + (c + 1) * sw * sh, sw, sh, 4, r, paint + c * w, row);
+    for (from = 0; from < w && mine[from] < .004f;) from++;
+    for (to = w; to > from && mine[to - 1] < .004f;) to--;
+    if (to > from) for (int c = 0; c < 3; c++) grow_row(f.share + (c + 1) * sw * sh, sw, sh, 4, r, paint + c * w, row);
   }
   // the light's level at each spot, in steps that blend into each other
-  int32_t *levels = (int32_t *)near;
+  int32_t *levels = (int32_t *)sum, *dyes = levels + w;
   for (int x = 0; x < w; x++) levels[x] = std::min((int)(std::sqrt(light[x]) * f.scale + dither[x]), top);
   if (f.hues[0] > 0 || f.hues[w - 1] > 0) {
     for (int x = 0; x < w; x++) levels[x] += (int)(f.hues[x] + other[x] * .999f) * f.levels;
   }
   for (int x = 0; x < w; x++) out[x] = f.colors[levels[x]];
-  if (dyed) {
-    for (int x = 0; x < w; x++) {
-      if (mine[x] <= .002f) continue;
-      float share = std::min(mine[x], 1.f), hot = .6f * smoothstep(.35f, 3.2f, light[x]);
-      const float *plain = f.linear + 3 * levels[x];
-      uint32_t rgb = 0xff000000u;
-      for (int c = 0; c < 3; c++) {
-        float v = plain[c] * (1 - share) + light[x] * (paint[c * w + x] * (1 - hot) + mine[x] * hot);
-        rgb |= (uint32_t)f.tone8[std::min((int)(std::sqrt(std::max(v, 0.f)) * f.scale + dither[x]), top)] << (8 * c);
+  if (to > from) {
+    float *hot = row;
+    for (int x = from; x < to; x++) hot[x] = .6f * smoothstep(.35f, 3.2f, light[x]);
+    for (int x = from; x < to; x++) out[x] = 0xff000000u;
+    for (int c = 0; c < 3; c++) {
+      const float *plain = f.linear + c, *color = paint + c * w;
+      float *v = (float *)dyes;
+      for (int x = from; x < to; x++) v[x] = plain[3 * levels[x]];
+      for (int x = from; x < to; x++) {
+        float own = std::min(mine[x], 1.f), all = v[x] * (1 - own) + light[x] * (color[x] * (1 - hot[x]) + mine[x] * hot[x]);
+        v[x] = std::min(std::sqrt(std::max(all, 0.f)) * f.scale + dither[x], (float)top);
       }
-      out[x] = rgb;
+      for (int x = from; x < to; x++) out[x] |= (uint32_t)f.tone8[(int)v[x]] << (8 * c);
     }
   }
 
@@ -465,7 +528,7 @@ void paint_row(const Frame &f, int s, int r, uint32_t *out) {
     int col = (int)tx, row = (int)ty;
     const float *a = table + ((size_t)row * table_w + col) * TEXEL, *b = a + table_w * TEXEL;
     out[c] = 0;
-    if (a[0] * unit > 2.5f * step) continue;                                      // past its edge, and the rim that blends with it
+    if (a[0] * unit > 1.6f * step) continue;                                      // past its edge, and the rim that blends with it
     tx -= col;
     ty -= row;
     for (int i = 0; i < TEXEL; i++) t[i] = mix(mix(a[i], a[i + TEXEL], tx), mix(b[i], b[i + TEXEL], tx), ty);
@@ -593,7 +656,7 @@ struct Faces {
 
 void screen_row(const Frame &f, const Faces &faces, const Face *turned, int y, uint32_t *work) {
   int n = f.step;
-  uint32_t *out = (uint32_t *)f.screen + (size_t)y * f.width, *face = work + 3 * f.w + 8;
+  uint32_t *out = (uint32_t *)(f.screen + y * f.stride), *face = work + 3 * f.w + 8;
   uint8_t *alpha = (uint8_t *)(face + f.width);
   grow_pixels(f.picture, f.w, f.h, n, y, out, work);
 
@@ -635,6 +698,7 @@ void screen_row(const Frame &f, const Faces &faces, const Face *turned, int y, u
 class Crew {
  public:
   Crew(const Frame &frame, int threads) : f(frame), n(threads) {
+    turns.resize(f.count[0] + f.count[1]);
     size_t size = 0;
     for (int s = 0; s < STRIPES; s++) {
       faces.at[s] = size;
@@ -679,6 +743,7 @@ class Crew {
   std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
   Faces faces;
   std::vector<Face> turned;
+  std::vector<std::vector<int>> turns;
   std::vector<std::pair<int, int>> face_rows;
 
   // everyone takes pieces, size at a time, and goes on to the next step together
@@ -702,33 +767,35 @@ class Crew {
   }
 
   void work() {
-    std::vector<float> floats(16 * (size_t)f.w + 256), map(2 * std::max((f.w / 4) * (f.h / 4), f.box_w * f.box_h) + f.w);
+    std::vector<float> floats(16 * (size_t)f.w + 256), map(2 * (size_t)(f.w / 4) * (f.h / 4) + f.box_w * f.box_h / 16 + 2 * f.w);
     std::vector<uint32_t> pixels(3 * (size_t)(f.w + f.width) + 64);
     int w = f.w, h = f.h, sw = w / 4, sh = h / 4, bw = f.box_w, bh = f.box_h, lines = f.count[0] + f.count[1];
     auto layer = [&](int i) { return std::pair(i >= f.count[0], i >= f.count[0] ? i - f.count[0] : i); };
 
-    share(lines, 8, [&](int i) { place_thread(f, layer(i).first, layer(i).second); });
+    share(lines, 8, [&](int i) { place_thread(f, layer(i).first, layer(i).second, turns[i]); });
     share(lines, 4, [&](int i) { light_thread(f, layer(i).first, layer(i).second); });
     // in bands of columns, so that no two add to the same spot
     int band = std::max(8, w / 16 / 8 * 8), bands = (w + band - 1) / band;
     share(2 * bands, 1, [&](int i) {
       int l = i % 2, from = i / 2 * band, to = std::min(from + band, w);
-      add_threads(f, l, from >> l, to >> l);
+      add_threads(f, l, from >> l, to >> l, turns.data() + (l ? f.count[0] : 0));
     });
     share(h, 8, [&](int r) {
       float *out = f.total + r * w;
-      join_row(f.raw[0], f.raw[1], w, h, r, f.soften, out, floats.data());
+      join_row(f.raw[0], f.raw[1], w, w, h, r, f.soften, out, floats.data());
       for (int x = 0; x < w; x++) out[x] /= 1 + out[x] / f.light_max;
     });
     share(STRIPES * bh, 8, [&](int i) {
-      int s = i / bh, r = i % bh, at = s * bw * bh, half = s * (bw / 2) * (bh / 2);
+      int s = i / bh, r = i % bh, use = f.box_use[s], left = bw / 2 - use, at = s * bw * bh + left, half = s * (bw / 2) * (bh / 2) + left / 2;
       float *front = f.front + at + r * bw, *cut = f.cut + at + r * bw;
-      join_row(f.raw_front[0] + at, f.raw_front[1] + half, bw, bh, r, f.soften, front, floats.data());
-      join_row(f.raw_cut[0] + at, f.raw_cut[1] + half, bw, bh, r, f.soften, cut, floats.data());
+      join_row(f.raw_front[0] + at, f.raw_front[1] + half, 2 * use, bw, bh, r, f.soften, front, floats.data());
+      join_row(f.raw_cut[0] + at, f.raw_cut[1] + half, 2 * use, bw, bh, r, f.soften, cut, floats.data());
       // as much as all the light there was held back. That is t / (1 + t / max), so 1 - t / max is what is left
-      const float *total = f.total + std::clamp(f.box_at[s][1] + r, 0, h - 1) * w;
-      for (int x = 0; x < bw; x++) {
-        float fade = 1 - total[std::clamp(f.box_at[s][0] + x, 0, w - 1)] / f.light_max;
+      const float *total = f.total + std::clamp(f.box_at[s][1] + r, 0, h - 1) * w + f.box_at[s][0] + left;
+      int from = std::clamp(-f.box_at[s][0] - left, 0, 2 * use), to = std::clamp(w - f.box_at[s][0] - left, from, 2 * use);
+      float per = 1 / f.light_max;
+      for (int x = from; x < to; x++) {
+        float fade = 1 - total[x] * per;
         front[x] *= fade;
         cut[x] *= fade;
       }
@@ -739,7 +806,8 @@ class Crew {
     });
     int dyes = f.dyed ? 5 : 0;
     share(2 + 2 * STRIPES + 3 + dyes, 1, [&](int i) {
-      if (i < 2) return (i ? blur_wide : blur)(f.small, i ? f.far : f.near, sw, sh, f.kernels[i], f.reach[i], 1, false, map.data());
+      if (i == 0) return blur(f.small, f.near, sw, sh, f.kernels[0], f.reach[0], 1, false, map.data());
+      if (i == 1) return blur_wide(f, f.small, f.far, sw, sh, 1, 1, 0, 0, false, map.data());
       if ((i -= 2) < 2 * STRIPES) {
         int at = i / 2 * bw * bh;
         float *small = (i % 2 ? f.small_cut : f.small_front) + at / 16, *soft = (i % 2 ? f.soft_cut : f.soft_front) + at / 16;
@@ -748,7 +816,7 @@ class Crew {
       }
       if ((i -= 2 * STRIPES) < 3) {
         float *out = f.glow + i * sw * sh;
-        for (int k = 0; k < 2; k++) (k ? blur_wide : blur)(f.spots + i * sw * sh, out, sw, sh, f.kernels[2 + k], f.reach[2 + k], f.halo_share[k], k > 0, map.data());
+        blur_wide(f, f.spots + i * sw * sh, out, sw, sh, 2, f.halo_share[0], 3, f.halo_share[1], false, map.data());
         for (int x = 0; x < sw * sh; x++) out[x] = out[x] > 1e-6f ? tone(f.halo * out[x]) : 0;
         return;
       }
@@ -756,10 +824,12 @@ class Crew {
       i -= 3;
       float *dyed = f.raw_dyed[0] + i * sw * sh, *silk = f.raw_dyed[1] + i * sw * sh, *out = f.scratch + i * sw * sh;
       for (int x = 0; x < sw * sh; x++) dyed[x] += silk[x];
-      for (int r = 0; r < sh; r++) soften_row(dyed, sw, sh, r, .25f, out + r * sw, floats.data());
-      for (int k = 0; k < 2; k++) (k ? blur_wide : blur)(dyed, out, sw, sh, f.kernels[k], f.reach[k], .3f, true, map.data());
+      for (int r = 0; r < sh; r++) soften_row(dyed, sw, sw, sh, r, .25f, out + r * sw, floats.data());
+      blur_wide(f, dyed, out, sw, sh, 4, .3f, 1, .3f, true, map.data());
     });
-    share(f.dyed ? sh : 0, 4, [&](int r) {                                        // as a share of all the light there
+    share(sh, 8, [&](int r) {
+      for (int x = r * sw; x < (r + 1) * sw; x++) f.small[x] = .5f * (f.near[x] + f.far[x]);
+      if (!f.dyed) return;                                                        // else, as a share of all the light there
       const float *all = f.scratch + r * sw;
       for (int c = 0; c < 4; c++) {
         const float *in = all + (c + 1) * sw * sh;

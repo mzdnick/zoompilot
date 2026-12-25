@@ -39,8 +39,7 @@ def _gap(picture: LogoRibbon, t: float, whole: bool = False) -> np.ndarray:
 
 def _carried(picture: LogoRibbon, threads: Threads) -> np.ndarray:
   """how much of each stripe's paint is on each thread at each node"""
-  along, across = picture._dye(threads)
-  return along[:, None] * across[:, :, None]
+  return picture._dye_along()[:, None] * picture._dye_across(threads)[:, :, None]
 
 
 class TestLogoRibbon:
@@ -177,6 +176,7 @@ class TestLogoRibbon:
     t = _run(picture, 18)
     assert picture.dye.max() > .3
     shots = []
+    monkeypatch.setattr(logo_ribbon.os, "cpu_count", lambda: 8)
     for n in (1, 2, 4, 8):
       monkeypatch.setattr(logo_ribbon, "DRAW_THREADS", n)
       shots.append(picture.paint_screen(t).copy())
@@ -261,7 +261,18 @@ class TestLogoRibbon:
         rl.clear_background(rl.BLACK)
         picture.draw(0.05)
         rl.end_drawing()
-        assert 5 < picture.screen[..., :3].max(axis=2).mean() < 130
+        assert 5 < picture.paint_screen(0.05)[..., :3].max(axis=2).mean() < 130
+
+  def test_draws_straight_onto_the_screen(self, gui):
+    """the same picture, the right way up, as from memory of its own"""
+    picture = LogoRibbon(gui.width, gui.height)
+    t = _run(picture, 10)
+    rl.begin_drawing()
+    picture.draw(t)
+    assert picture.frame.screen != picture.screen.ctypes.data
+    shown = rl.cpu.screen()[::-1].copy()
+    rl.end_drawing()
+    np.testing.assert_array_equal(shown, picture.paint_screen(t))
 
   def test_colors_move_on(self):
     picture = LogoRibbon(536, 240)

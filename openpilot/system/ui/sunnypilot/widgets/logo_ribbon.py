@@ -21,6 +21,7 @@ Lengths are in screen heights unless a name says px, with 0, 0 mid-screen, y up 
 """
 import ctypes
 import math
+import os
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -40,7 +41,7 @@ LIGHT_MAX = 5.0                   # light saturates toward this where a fold sta
 HUES = np.array([[(1.0, .035, .055), (1.0, .62, .50)], [(.80, .78, .74), (1.0, .98, .94)],
                  [(.10, .34, .95), (.72, .86, 1.0)], [(.30, .42, .52), (.86, .93, 1.0)]])
 HUE_HOLD, HUE_TRAVEL = 22.0, 16.0  # s a color stays, and s the next one takes to run along the strip
-DRAW_THREADS = 4                  # offroad the comma has only its four small cores on
+DRAW_THREADS = 8                  # at most, and no more than there are cores
 HUE_STEPS = 48                    # colors between the two while it does
 LEVELS = 4096                     # entries in the light to color table
 
@@ -221,7 +222,7 @@ class Frame(ctypes.Structure):
     *((n, _int * 8) for n in "sprite_w sprite_h outline_w outline_h outline_at surface_w surface_h surface_at".split()),
     *((n, _float) for n in "outline_step surface_step unit camera light_max scale soften strip_width".split()),
     *((n, _float) for n in "depth over_stripe clear_body clear_core halo".split()),
-    ("box_at", _int * 2 * 8), ("order", _int * 8),
+    ("box_at", _int * 2 * 8), ("order", _int * 8), ("box_use", _int * 8),
     ("middle", _float * 2 * 8), ("turn", _float * 2 * 8), ("floats", _float * 8), ("tint", _float * 3 * 8),
     *((n, _float * 8) for n in "slant cell_w cell_h metal".split()), *((n, _float * 3 * 8) for n in "body core dye".split()),
     ("windows", _float * 4 * 2),
@@ -229,9 +230,10 @@ class Frame(ctypes.Structure):
     *((n, _array * 2) for n in "u gain pace phase".split()), ("uneven", _float * 2), ("strength", _float * 2),
     ("dye_along", _array), ("dye_across", _array * 2),
     *((n, _array) for n in "outline surface shade lit paint spots hues dither linear colors tone8".split()),
-    ("kernels", _array * 4), ("reach", _int * 4), ("halo_share", _float * 2),
+    ("kernels", _array * 5), ("reach", _int * 5), ("halo_share", _float * 2),
     *((n, _array * 2) for n in "lines raw raw_front raw_cut raw_dyed".split()),
-    *((n, _array) for n in "total half front cut small_front small_cut soft_front soft_cut small near far share glow scratch picture screen step_ms".split()),
+    *((n, _array) for n in "total half front cut small_front small_cut soft_front soft_cut small near far share glow scratch picture screen".split()),
+    ("stride", ctypes.c_int64), ("step_ms", _array),
   ]
 
 
@@ -310,11 +312,14 @@ class LogoRibbon:
 
   # ***** ribbon *****
 
-  def _dye(self, threads: Threads) -> tuple[np.ndarray, np.ndarray]:
-    """how much of each stripe's paint is carried: along the strip, and by each thread. It is picked up at a stripe and fades downstream"""
+  def _dye_along(self) -> np.ndarray:
+    """how much of each stripe's paint is carried along the strip. It is picked up at a stripe and fades downstream"""
     along = self.s - self.dye_at[:, :1]
-    along = np.where(self.dye > .01, self.dye, 0)[:, None] * _smoothstep(-.012, .03, along) * np.exp(-DYE_FADE * np.maximum(along, 0))
-    return along, np.exp(-((threads.u - self.dye_at[:, 1:2]) / np.maximum(self.dye_at[:, 2:], 1e-3)) ** 4)
+    return np.where(self.dye > .01, self.dye, 0)[:, None] * _smoothstep(-.012, .03, along) * np.exp(-DYE_FADE * np.maximum(along, 0))
+
+  def _dye_across(self, threads: Threads) -> np.ndarray:
+    """and by each thread"""
+    return np.exp(-((threads.u - self.dye_at[:, 1:2]) / np.maximum(self.dye_at[:, 2:], 1e-3)) ** 4)
 
   # ***** logo *****
 
@@ -386,11 +391,13 @@ class LogoRibbon:
     give("shade", np.stack([.45 * np.exp(-np.maximum(_edge(i, mx, my - 3), 0) / 6) for i in range(8)]).astype(np.float32))
     # The box around each stripe that is sorted by depth, wide enough for its shadow. In whole blocks of the maps a quarter its size
     f.box_w, f.box_h = (8 * math.ceil((n + 4) / 4) for n in (f.shade_w, f.shade_h))
+    use = ((STRIPES.half_w + STRIPES.slant * STRIPES.half_h) * ROOM[0] + 40) * self.unit / self.step  # the short ones need less of theirs
+    f.box_use[:] = np.minimum(8 * np.ceil(use / 8), f.box_w // 2).astype(int).tolist()
 
     # soft light: near the ribbon and far from it, and the glow a lit stripe throws around it, close by and wide.
-    # The wide ones are worked out at half the size
+    # All but the first, which is also needed sharp, are worked out at half the size
     f.halo_share[:] = .75, .55
-    for i, sigma in enumerate((.011 * self.w / 4, .040 * self.w / 8, 16 * self.unit / self.step / 4, 52 * self.unit / self.step / 8)):
+    for i, sigma in enumerate((.011 * self.w / 4, .040 * self.w / 8, 16 * self.unit / self.step / 8, 52 * self.unit / self.step / 8, .011 * self.w / 8)):
       f.reach[i] = len(give("kernels", _kernel(sigma), i)) - 1
 
     # the ribbon
@@ -430,6 +437,8 @@ class LogoRibbon:
       room(f"soft_{name}", 8, f.box_h // 4, f.box_w // 4)
     give("picture", np.zeros((self.h, self.w), np.uint32))
     self.step_ms = room("step_ms", 16)  # test branch only
+    f.stride = 4 * self.width
+    self._now = {n: np.ctypeslib.as_array(getattr(f, n)) for n in ("middle", "turn", "floats", "tint", "box_at", "order")}
     self.screen = give("screen", np.full((self.height, self.width, 4), 255, np.uint8))
 
   def _place(self, t: float) -> None:
@@ -510,17 +519,23 @@ class LogoRibbon:
 
   def _soak(self, touch: np.ndarray, dt: float) -> None:
     c = self.soaked
-    p = np.pad(c, ((0, 0), (1, 1), (1, 1)), mode="edge")
-    spread = (p[:, 2:, 1:-1] + p[:, :-2, 1:-1] - 2 * c) / CELL_H[:, None, None] ** 2
-    spread += (p[:, 1:-1, 2:] + p[:, 1:-1, :-2] - 2 * c) / CELL_W[:, None, None] ** 2
-    c += dt * (np.where(touch > c, WARM_RATE, COOL_RATE) * (touch - c) + SPREAD * spread)
+    more = touch - c
+    change = np.where(more > 0, WARM_RATE, COOL_RATE) * more
+    for out, into, flow in ((change[:, :-1], change[:, 1:], SPREAD / CELL_H ** 2), (change[..., :-1], change[..., 1:], SPREAD / CELL_W ** 2)):
+      along = 1 if out.shape[1] < ROWS else 2
+      passed = np.diff(c, axis=along) * flow[:, None, None]                       # from each cell to the one before it
+      out += passed
+      into -= passed
+    c += dt * change
     self.lit += (c - self.lit) * min(1, 3.5 * dt)
 
   def _carry(self, touch: np.ndarray, dt: float) -> None:
     """the ribbon's light runs left to right, and takes the paint along"""
     p, touch = self.paint, np.minimum(touch, 1)
-    before = np.pad(p[:, :, :-1], ((0, 0), (0, 0), (1, 0)))
-    p += dt * (CARRY / CELL_W[:, None, None] * touch * (before - p) + REFILL * (1 - p))
+    change = p.copy()
+    change[..., 1:] -= p[..., :-1]                                                # clear at the near end
+    change *= CARRY / CELL_W[:, None, None] * touch
+    p += dt * (REFILL * (1 - p) - change)
 
   def _wander(self, dt: float) -> None:
     """every stripe now and then leaves for another depth, through the ribbon if that is in the way"""
@@ -554,17 +569,22 @@ class LogoRibbon:
 
   # ***** the picture *****
 
-  def paint_screen(self, t: float) -> np.ndarray:
-    """the whole picture: rgba, from the top down"""
+  def paint_screen(self, t: float, onto: np.ndarray | None = None) -> np.ndarray:
+    """the whole picture, rgba and from the top down, onto a screen or one of its own"""
     f, held = self.frame, self._held
+    onto = self.screen if onto is None else onto
+    f.screen, f.stride = onto.ctypes.data, onto.strides[0]
     t += self.start
     for name, v in zip(("center", "across", "curl"), strip_at(t, self.s), strict=True):
       held[name, None][:] = v
     held["run", None][:] = _flow(t, self.s)
     for i, threads in enumerate((self.threads, self.silk)):
       held["phase", i][:] = threads.phase - threads.drift * (t + 40.0)
-      held["dye_along", None][:], held["dye_across", i][:] = self._dye(threads)
     f.dyed = int(self.dye.max() > .01)
+    if f.dyed:
+      held["dye_along", None][:] = self._dye_along()
+      for i, threads in enumerate((self.threads, self.silk)):
+        held["dye_across", i][:] = self._dye_across(threads)
 
     hues = self._hue_steps((np.arange(self.w) + .5 - self.w / 2) / self.h / SPAN + .5)
     tint = self._ribbon_colors(hues)
@@ -575,12 +595,16 @@ class LogoRibbon:
     box_at = np.rint(middle / self.step).astype(int) // 4 * 4 - np.array((f.box_w, f.box_h)) // 2
     for name, v in (("middle", middle), ("turn", self._turn()), ("floats", self.floats), ("tint", tint), ("box_at", box_at),
                     ("order", np.argsort(self.floats))):
-      np.ctypeslib.as_array(getattr(f, name))[:] = v
-    self._lib.logo_ribbon_draw(f, DRAW_THREADS)
-    return self.screen
+      self._now[name][:] = v
+    self._lib.logo_ribbon_draw(f, min(DRAW_THREADS, os.cpu_count() or 1))
+    return onto
 
   def draw(self, t: float) -> None:
-    picture = self.paint_screen(t)
     rl.cpu.target_raylib()
+    onto = rl.cpu.screen()[::-1]                                                  # its rows are bottom up
+    if onto.shape == self.screen.shape and onto.dtype == np.uint8:
+      self.paint_screen(t, onto)
+      return
+    picture = self.paint_screen(t)                                                # a window of another scale
     screen = rl.Rectangle(0, 0, self.width, self.height)
     rl.cpu.blit(picture, self.width, self.height, 4 * self.width, False, screen, screen, rl.Vector2(0, 0), 0.0, rl.WHITE, False)

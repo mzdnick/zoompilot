@@ -106,8 +106,8 @@ class ScreenSaverSP(Widget):
 
   def _render(self, rect: rl.Rectangle):
     self.set_rect(rect)
-    rl.clear_background(rl.BLACK)
     if self._start_time is None:  # done, and about to be closed
+      rl.clear_background(rl.BLACK)
       return -1
 
     now = time.monotonic()
