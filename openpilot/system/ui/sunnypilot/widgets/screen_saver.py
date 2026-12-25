@@ -38,23 +38,23 @@ class FrameTimes:
     self._frames: deque[tuple] = deque(maxlen=20)
     self._last, self._next, self._lines = 0.0, 0.0, ["measuring"]
 
-  def add(self, start: float, moved: float, drawn: float, step_ms) -> None:
+  def add(self, start: float, moved: float, drawn: float, cpu: float, step_ms) -> None:
     if self._last:
-      self._frames.append((start - self._last, moved - start, drawn - moved, self.flip, *step_ms[:len(self.STEPS)]))
+      self._frames.append((start - self._last, moved - start, drawn - moved, self.flip, cpu, *step_ms[:len(self.STEPS)]))
     self._last = start
     if start < self._next or len(self._frames) < 5:
       return
     self._next = start + 1
-    gap, move, draw, flip, *steps = (sum(v) / len(self._frames) for v in zip(*self._frames, strict=True))
+    gap, move, draw, flip, cpu, *steps = (sum(v) / len(self._frames) for v in zip(*self._frames, strict=True))
     worst = max(f[0] for f in self._frames)
     speeds = []
     try:
       on = Path("/sys/devices/system/cpu/online").read_text().strip()
     except OSError:
       on = "?"
-    for cpu in range(8):
+    for core in range(8):
       try:
-        speeds.append(f"{int(Path(f'/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_cur_freq').read_text()) / 1e6:.1f}")
+        speeds.append(f"{int(Path(f'/sys/devices/system/cpu/cpu{core}/cpufreq/scaling_cur_freq').read_text()) / 1e6:.1f}")
       except (OSError, ValueError):
         speeds.append("-")
     self._lines = [
@@ -62,7 +62,7 @@ class FrameTimes:
       f"move {move * 1e3:.1f}  c++ {sum(steps):.1f}  " +
       f"python {draw * 1e3 - sum(steps):.1f}  flip {flip * 1e3:.1f}  rest {(gap - move - draw - flip) * 1e3:.1f} ms",
       "  ".join(f"{n} {v:.1f}" for n, v in zip(self.STEPS, steps, strict=True)),
-      f"cores on {on}  GHz " + " ".join(speeds),
+      f"cores on {on}, busy {cpu / draw:.1f}  GHz " + " ".join(speeds),
     ]
 
   def draw(self, rect: rl.Rectangle) -> None:
@@ -136,9 +136,9 @@ class ScreenSaverSP(Widget):
     started = time.perf_counter()
     self._picture.update(t, min(now - self._last_draw, 0.5))
     self._last_draw = now
-    moved = time.perf_counter()
+    moved, cpu = time.perf_counter(), time.process_time()
     self._picture.draw(t)
-    self._times.add(started, moved, time.perf_counter(), self._picture.step_ms.tolist())
+    self._times.add(started, moved, time.perf_counter(), time.process_time() - cpu, self._picture.step_ms.tolist())
     self._times.draw(rect)
 
     if t < FADE_IN:
