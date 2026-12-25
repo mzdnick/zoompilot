@@ -9,8 +9,9 @@ import pytest
 import raylib_nb as rl
 
 from openpilot.system.ui.sunnypilot.widgets import screen_saver
-from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import (COLS, DEPTH, HOME, HUE_HOLD, HUE_TRAVEL, LOGO_UNITS, ROWS, STRIPES, LogoRibbon, _edge,
-                                                                   _shrink, strip_at)
+from openpilot.system.ui.sunnypilot.widgets import logo_ribbon
+from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import (COLS, DEPTH, HOME, HUE_HOLD, HUE_TRAVEL, LOGO_UNITS, ROWS, STRIPES, LogoRibbon, Threads,
+                                                                   _edge, strip_at)
 
 SCREENS = pytest.mark.parametrize("size", [(536, 240), (2160, 1080)], ids=["mici", "tizi"])
 
@@ -34,6 +35,12 @@ def _gap(picture: LogoRibbon, t: float, whole: bool = False) -> np.ndarray:
   height = np.interp(x, strip.center[:, 0] * k, strip.center[:, 1] * k)
   half = np.interp(x, strip.center[:, 0] * k, np.abs(strip.across[:, 1])) / 2
   return np.maximum(np.abs(height - y) - half, 0).min(axis=0)
+
+
+def _carried(picture: LogoRibbon, threads: Threads) -> np.ndarray:
+  """how much of each stripe's paint is on each thread at each node"""
+  along, across = picture._dye(threads)
+  return along[:, None] * across[:, :, None]
 
 
 class TestLogoRibbon:
@@ -109,19 +116,26 @@ class TestLogoRibbon:
 
   @SCREENS
   def test_a_stripe_stays_whole_however_it_is_pushed(self, size):
-    """it fills the middle of its sprite and never reaches the sprite's edge, or shows up again out there"""
+    """it fills the middle of its sprite and never reaches the sprite's edge, where it would be cut off"""
     picture = LogoRibbon(*size)
     picture.update(.05, .05)
-    light = picture._draw_ribbon(.05)
-    small = _shrink(light.total, 4)
+    for i in range(2):
+      picture._held["gain", i][:] = 0  # no ribbon
+    picture.frame.halo = 0
     picture.sway = np.array((.16, .10))  # as far as it goes
     for push in [(0, 0), (1.5, 0), (9, 0), (-9, 0), (0, 9), (0, -9), (9, 9), (-9, 9), (9, -9), (-9, -9)]:
       picture.swing[:] = push
-      for sprite, half_h in zip(picture._paint_stripes(light, small, small, None, np.zeros(picture.w)), STRIPES.half_h * picture.unit, strict=True):
-        cover = sprite[..., 3]
-        (h, w), n = cover.shape, int(half_h * .5)  # a thin one that is tipped shows about this much
-        assert (cover[h // 2 - n:h // 2 + n, w // 2 - 5:w // 2 + 5] == 255).all()
-        assert not cover[[0, -1]].any() and not cover[:, [0, -1]].any()
+      picture.lit[:] = 0
+      dark = picture.paint_screen(.05).astype(int)
+      for i, ((w, h), half_h) in enumerate(zip(picture.sprite, STRIPES.half_h * picture.unit, strict=True)):
+        picture.lit[:] = np.arange(8)[:, None, None] == i
+        seen = np.abs(picture.paint_screen(.05) - dark).max(axis=2)
+        x, y = np.rint(picture._stripe_px()[i]).astype(int)
+        n = int(half_h * .5)  # a thin one that is tipped shows about this much
+        assert seen[y - n:y + n, x - 5:x + 5].min() > 3
+        left, top = np.ceil(picture._stripe_px()[i] - (w / 2, h / 2) - np.array(.5)).astype(int)
+        seen[top + 1:top + h - 1, left + 1:left + w - 1] = 0
+        assert not seen.any()
 
   @SCREENS
   def test_ribbon_passes_in_front_of_stripes_and_behind_them(self, size):
@@ -129,24 +143,24 @@ class TestLogoRibbon:
     t = _run(picture, 22)
     over = int(np.argmax(picture._touch.mean(axis=(1, 2))))
     picture.sway[:] = 0
+    picture.dye[:] = 0
+    picture.frame.halo = 0
+    x, y = picture._stripe_px()[over].astype(int)
+    tall, wide = (int(v[over] * picture.unit * .5) for v in (STRIPES.half_h, STRIPES.half_w - STRIPES.half_h * STRIPES.slant))
 
     def own_light(depth: float) -> float:
       """how much of a stripe's own light shows, with it floating at this depth"""
       picture.floats[over] = depth
-      light = picture._draw_ribbon(t + picture.start)
-      left, top = picture.box_at[over]
-      (x, y), half = picture.box // 2, int(STRIPES.half_h[over] * picture.unit / picture.step)  # over the stripe itself
-      box = light.front[2 * y * over + y - half:2 * y * over + y + half, x - half:x + half]
-      shares.append(box.sum() / light.total[top + y - half:top + y + half, left + x - half:left + x + half].sum())
-      small = _shrink(light.total, 4)
       seen = []
       for lit in (0, 1):
         picture.lit[:] = lit
-        stripe = picture._paint_stripes(light, picture.near(small), picture.far(small), None, np.zeros(picture.w))[over]
-        h, w = stripe.shape[:2]
-        tall, wide = (int(v[over] * picture.unit * .5) for v in (STRIPES.half_h, STRIPES.half_w - STRIPES.half_h * STRIPES.slant))
-        seen.append(stripe[h // 2 - tall:h // 2 + tall, w // 2 - wide:w // 2 + wide].astype(float))
-        assert (seen[-1][..., 3] == 255).all(), "a stripe is never see-through"
+        seen.append(picture.paint_screen(t)[y - tall:y + tall, x - wide:x + wide, :3].astype(float))
+      f = picture.frame
+      left, top = f.box_at[over]
+      box, half = picture._held["front", None][over], int(STRIPES.half_h[over] * picture.unit / picture.step)  # over the stripe itself
+      here = slice(f.box_h // 2 - half, f.box_h // 2 + half), slice(f.box_w // 2 - half, f.box_w // 2 + half)
+      total = picture._held["total", None][top:, left:]
+      shares.append(box[here].sum() / total[here].sum())
       return np.abs(seen[1] - seen[0]).mean()
 
     shares: list[float] = []
@@ -156,6 +170,18 @@ class TestLogoRibbon:
     assert bare < .5, "the ribbon hides what is behind it"
     assert painted > .6, "but takes on the color of a painted stripe"
     np.testing.assert_allclose(shares, [1, 0, 1, 0], atol=.02)
+
+  @SCREENS
+  def test_picture_does_not_depend_on_the_threads(self, size, monkeypatch):
+    picture = LogoRibbon(*size)
+    t = _run(picture, 18)
+    assert picture.dye.max() > .3
+    shots = []
+    for n in (1, 2, 4, 8):
+      monkeypatch.setattr(logo_ribbon, "DRAW_THREADS", n)
+      shots.append(picture.paint_screen(t).copy())
+    for shot in shots[1:]:
+      np.testing.assert_array_equal(shot, shots[0])
 
   def test_stripes_wander_through_the_ribbon(self):
     """every stripe changes depth, smoothly and within reach, and some do it while they are lit"""
@@ -204,27 +230,25 @@ class TestLogoRibbon:
     t, last = 0.0, None
     for _ in range(3000):
       t = _run(picture, .05, t=t)
-      paint = picture._dye(picture.threads)
-      if paint is not None and last is not None:
+      paint = _carried(picture, picture.threads)
+      if last is not None:
         assert np.abs(paint - last).max() < .25
       last = paint
 
   def test_ribbon_carries_off_paint(self):
     """only downstream of the stripe it came from, only on the threads that ran through it, and it fades"""
     picture = LogoRibbon(536, 240)
-    assert picture._dye(picture.threads) is None
+    assert not _carried(picture, picture.threads).any()
     picture.dye[6] = 1
     picture.dye_at[6] = .4, 0, .15
-    paint = picture._dye(picture.threads)
-    assert paint is not None
-    amount, red, green, blue = paint
-    through = np.argmin(np.abs(picture.threads.u))
-    along = amount[through]
+    paint = _carried(picture, picture.threads)
+    assert not np.delete(paint, 6, axis=0).any()
+    amount = paint[6]
+    along = amount[np.argmin(picture.threads.u)]
     assert not along[picture.s < .38].any()
     after = along[picture.s > .44]
     assert after[0] > .6 and (np.diff(after) < 0).all() and after[-1] < .3 * after[0]
-    assert red[through].max() > 5 * max(green[through].max(), blue[through].max())
-    assert amount[np.abs(picture.threads.u) > .35].max() < .01
+    assert amount[picture.threads.u > .35].max() < .01
 
   @SCREENS
   def test_draws_anywhere_along_the_drift(self, gui, size):
@@ -237,8 +261,7 @@ class TestLogoRibbon:
         rl.clear_background(rl.BLACK)
         picture.draw(0.05)
         rl.end_drawing()
-        seen = picture._picture.view(np.uint8).reshape(picture.h, picture.w, 4)[..., :3]
-        assert 5 < seen.max(axis=2).mean() < 130
+        assert 5 < picture.screen[..., :3].max(axis=2).mean() < 130
 
   def test_colors_move_on(self):
     picture = LogoRibbon(536, 240)
