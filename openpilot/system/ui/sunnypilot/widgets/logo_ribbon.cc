@@ -8,6 +8,9 @@
 //
 // The work is cut into steps, and each step into pieces that whichever thread is free takes next. A step is over when
 // its pieces are done, so a thread that is slow to start or to wake holds nobody up.
+//
+// All but the last step work on maps of their own, so the helpers do them ahead, while the UI's thread turns the frame
+// before to the panel and waits for it to show. The last one draws onto the screen, once that is free.
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +18,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -722,9 +726,12 @@ class Crew {
     faces.data.resize(size);
   }
 
-  void work();
+  void work(bool onto_screen);
 
  private:
+  void prepare();
+  void show();
+
   const Frame &f;
   static constexpr int STEPS = 16;
   std::atomic<int> next[STEPS] = {}, done[STEPS] = {};
@@ -765,9 +772,14 @@ class Crew {
   static_assert(STEPS >= 11);
 };
 
-void Crew::work() {
+void Crew::work(bool onto_screen) {
+  if (onto_screen) show();
+  else prepare();
+}
+
+// the picture and the stripes' faces
+void Crew::prepare() {
   std::vector<float> floats(16 * (size_t)f.w + 256), map(2 * (size_t)(f.w / 4) * (f.h / 4) + f.box_w * f.box_h / 16 + 2 * f.w);
-  std::vector<uint32_t> pixels(3 * (size_t)(f.w + f.width) + 64);
   int w = f.w, h = f.h, sw = w / 4, sh = h / 4, bw = f.box_w, bh = f.box_h, lines = f.count[0] + f.count[1];
   auto layer = [&](int i) { return std::pair(i >= f.count[0], i >= f.count[0] ? i - f.count[0] : i); };
 
@@ -841,6 +853,10 @@ void Crew::work() {
     auto [s, r] = face_rows[i];
     paint_row(f, s, r, faces.data.data() + faces.at[s] + (size_t)r * (f.sprite_w[s] / f.step));
   });
+}
+
+void Crew::show() {
+  std::vector<uint32_t> pixels(3 * (size_t)(f.w + f.width) + 64);
   share(10, f.height, 16, [&](int y) { screen_row(f, faces, turned.data(), y, pixels.data()); });
 }
 
@@ -883,19 +899,24 @@ class Helpers {
     for (auto &t : threads) t.join();
   }
 
-  void draw(const Frame &frame) {
-    Crew crew(frame);
-    {
-      std::lock_guard<std::mutex> hold(lock);
-      job = &crew;
-      frames++;
+  // starts on a frame, and returns at once. The frame may not change until it is finished
+  void begin(const Frame &frame) {
+    finish(false);
+    crew = std::make_unique<Crew>(frame);
+    hand_out(false);
+  }
+
+  // helps with what is left of it, and draws it onto the screen
+  void finish(bool onto_screen) {
+    if (!crew) return;
+    crew->work(false);
+    take_back();
+    if (onto_screen) {
+      hand_out(true);
+      crew->work(true);
+      take_back();
     }
-    wake.notify_all();
-    crew.work();
-    // it is drawn. Whoever hasn't come by now needn't, and the others are on their way out
-    std::unique_lock<std::mutex> hold(lock);
-    job = nullptr;
-    left.wait(hold, [&] { return inside == 0; });
+    crew.reset();
   }
 
  private:
@@ -903,9 +924,27 @@ class Helpers {
   std::vector<std::thread> threads;
   std::mutex lock;
   std::condition_variable wake, left;
-  Crew *job = nullptr;
-  int frames = 0, inside = 0;
-  bool quit = false;
+  std::unique_ptr<Crew> crew;          // the frame that was begun
+  Crew *job = nullptr;                 // the same, while there is work on it
+  int jobs = 0, inside = 0;
+  bool last_step = false, quit = false;
+
+  void hand_out(bool onto_screen) {
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      job = crew.get();
+      last_step = onto_screen;
+      jobs++;
+    }
+    wake.notify_all();
+  }
+
+  // The work is done. Whoever hasn't come by now needn't, and the others are on their way out
+  void take_back() {
+    std::unique_lock<std::mutex> hold(lock);
+    job = nullptr;
+    left.wait(hold, [&] { return inside == 0; });
+  }
 
   void help() {
     std::unique_lock<std::mutex> hold(lock);
@@ -916,13 +955,14 @@ class Helpers {
     sched_setaffinity(0, sizeof(most), &most);
 #endif
     for (int seen = 0;;) {
-      wake.wait(hold, [&] { return quit || (job && frames != seen); });
+      wake.wait(hold, [&] { return quit || (job && jobs != seen); });
       if (quit) return;
-      seen = frames;
-      Crew *crew = job;
+      seen = jobs;
+      Crew *mine = job;
+      bool onto_screen = last_step;
       inside++;
       hold.unlock();
-      crew->work();
+      mine->work(onto_screen);
       hold.lock();
       if (--inside == 0) left.notify_one();
     }
@@ -937,7 +977,10 @@ __attribute__((visibility("default"))) int logo_ribbon_frame_size() { return siz
 
 __attribute__((visibility("default"))) void *logo_ribbon_open(int threads) { return new Helpers(std::clamp(threads, 1, MAX_THREADS) - 1); }
 
-__attribute__((visibility("default"))) void logo_ribbon_draw(void *helpers, const Frame *frame) { ((Helpers *)helpers)->draw(*frame); }
+// begins a frame, which is drawn onto the screen that it names when it is finished. In between, only that may change
+__attribute__((visibility("default"))) void logo_ribbon_begin(void *helpers, const Frame *frame) { ((Helpers *)helpers)->begin(*frame); }
+
+__attribute__((visibility("default"))) void logo_ribbon_finish(void *helpers) { ((Helpers *)helpers)->finish(true); }
 
 __attribute__((visibility("default"))) void logo_ribbon_close(void *helpers) { delete (Helpers *)helpers; }
 

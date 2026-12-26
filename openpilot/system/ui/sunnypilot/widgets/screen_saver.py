@@ -34,6 +34,10 @@ class ScreenSaverSP(Widget):
     return True
 
   @property
+  def paints_background(self) -> bool:
+    return True
+
+  @property
   def is_active(self) -> bool:
     return self._start_time is not None and not self._dismiss
 
@@ -84,9 +88,8 @@ class ScreenSaverSP(Widget):
         return -1
       self._start_time = self._last_draw = now
     t = now - self._start_time
-    self._picture.update(t, min(now - self._last_draw, 0.5))
+    self._picture.draw_next(t, min(now - self._last_draw, 0.5))
     self._last_draw = now
-    self._picture.draw(t)
 
     if t < FADE_IN:
       rl.draw_rectangle_rec(rect, rl.Color(0, 0, 0, int(255 * (1 - t / FADE_IN))))

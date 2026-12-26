@@ -358,7 +358,8 @@ class LogoRibbon:
     """everything that is drawn from. The arrays are filled in place, so that logo_ribbon.cc always finds them"""
     self._lib = ctypes.CDLL(str(_LIB))
     self._lib.logo_ribbon_open.argtypes, self._lib.logo_ribbon_open.restype = [ctypes.c_int], ctypes.c_void_p
-    self._lib.logo_ribbon_draw.argtypes, self._lib.logo_ribbon_draw.restype = [ctypes.c_void_p, ctypes.POINTER(Frame)], None
+    self._lib.logo_ribbon_begin.argtypes, self._lib.logo_ribbon_begin.restype = [ctypes.c_void_p, ctypes.POINTER(Frame)], None
+    self._lib.logo_ribbon_finish.argtypes, self._lib.logo_ribbon_finish.restype = [ctypes.c_void_p], None
     self._lib.logo_ribbon_close.argtypes, self._lib.logo_ribbon_close.restype = [ctypes.c_void_p], None
     if self._lib.logo_ribbon_frame_size() != ctypes.sizeof(Frame):
       raise OSError(f"{_LIB.name} was built from something else")
@@ -447,7 +448,8 @@ class LogoRibbon:
     give("picture", np.zeros((self.h, self.w), np.uint32))
     f.stride = 4 * self.width
     self._helpers = self._lib.logo_ribbon_open(min(DRAW_THREADS, os.cpu_count() or 1))
-    weakref.finalize(self, self._lib.logo_ribbon_close, self._helpers)
+    weakref.finalize(self, self._lib.logo_ribbon_close, self._helpers)            # which waits for a picture that was begun
+    self._begun = False
     self._now = {n: np.ctypeslib.as_array(getattr(f, n)) for n in ("middle", "turn", "floats", "tint", "box_at", "order")}
     self.screen = give("screen", np.full((self.height, self.width, 4), 255, np.uint8))
 
@@ -588,9 +590,14 @@ class LogoRibbon:
 
   def paint_screen(self, t: float, onto: np.ndarray | None = None) -> np.ndarray:
     """the whole picture, rgba and from the top down, onto a screen or one of its own"""
+    self._begin(t)
+    return self._finish(onto)
+
+  def _begin(self, t: float) -> None:
+    """has the helpers start on the picture. What they draw from may not change until it is finished"""
+    if self._begun:
+      self._finish()
     f, held = self.frame, self._held
-    onto = self.screen if onto is None else onto
-    f.screen, f.stride = onto.ctypes.data, onto.strides[0]
     t += self.start
     for name, v in zip(("center", "across", "curl"), strip_at(t, self.s), strict=True):
       held[name, None][:] = v
@@ -613,15 +620,36 @@ class LogoRibbon:
     for name, v in (("middle", middle), ("turn", self._turn()), ("floats", self.floats), ("tint", tint), ("box_at", box_at),
                     ("order", np.argsort(self.floats))):
       self._now[name][:] = v
-    self._lib.logo_ribbon_draw(self._helpers, f)
+    self._lib.logo_ribbon_begin(self._helpers, f)
+    self._begun = True
+
+  def _finish(self, onto: np.ndarray | None = None) -> np.ndarray:
+    onto = self.screen if onto is None else onto
+    self.frame.screen, self.frame.stride = onto.ctypes.data, onto.strides[0]
+    self._lib.logo_ribbon_finish(self._helpers)
+    self._begun = False
     return onto
 
-  def draw(self, t: float) -> None:
+  def draw_next(self, t: float, dt: float) -> None:
+    """Draws the picture that was begun a frame ago, and begins the one after it. The helpers work on that while this
+    frame is shown, which takes a comma nearly as long as drawing it does"""
+    if not self._begun:
+      self.update(t, dt)
+      self._begin(t)
+      dt = 0.0
+    self.draw()
+    self.update(t, dt)
+    self._begin(t)
+
+  def draw(self, t: float | None = None) -> None:
+    """the picture at t, or the one that was begun"""
+    if t is not None:
+      self._begin(t)
     rl.cpu.target_raylib()
     onto = rl.cpu.screen()[::-1]                                                  # its rows are bottom up
     if onto.shape == self.screen.shape and onto.dtype == np.uint8:
-      self.paint_screen(t, onto)
+      self._finish(onto)
       return
-    picture = self.paint_screen(t)                                                # a window of another scale
+    picture = self._finish()                                                      # a window of another scale
     screen = rl.Rectangle(0, 0, self.width, self.height)
     rl.cpu.blit(picture, self.width, self.height, 4 * self.width, False, screen, screen, rl.Vector2(0, 0), 0.0, rl.WHITE, False)

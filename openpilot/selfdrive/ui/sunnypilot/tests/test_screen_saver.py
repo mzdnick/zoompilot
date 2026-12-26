@@ -314,6 +314,32 @@ class TestLogoRibbon:
     rl.end_drawing()
     np.testing.assert_array_equal(shown, picture.paint_screen(t))
 
+  def test_draws_ahead_what_it_would_draw_at_once(self, gui):
+    """the next picture is begun while this one is shown, and comes out the same, a frame later"""
+    ahead, at_once = (LogoRibbon(gui.width, gui.height, 300) for _ in range(2))
+    t, dt = 0.0, .5
+    at_once.update(t, dt)
+    due = at_once.paint_screen(t).copy()                                          # the first is shown right away
+    at_once.update(t, 0.0)
+    for i in range(60):
+      rl.begin_drawing()
+      ahead.draw_next(t, dt)
+      np.testing.assert_array_equal(rl.cpu.screen()[::-1], due, f"frame {i}")
+      rl.end_drawing()
+      if i:
+        at_once.update(t, dt)
+      due = at_once.paint_screen(t).copy()
+      t += dt
+    assert ahead.dye.max() > 0  # it met the stripes on the way
+
+  def test_can_go_with_a_picture_begun(self):
+    """a tap can end it at any time. Its helpers are done before the memory they draw in is let go"""
+    for i in range(20):
+      picture = LogoRibbon(536, 240, i)
+      picture.update(0.0, .05)
+      picture._begin(0.0)
+      del picture
+
   @pytest.mark.skipif(not hasattr(os, "sched_setaffinity") or len(os.sched_getaffinity(0)) < 2, reason="needs two cores")
   def test_threads_leave_the_core_the_ui_is_kept_on(self, monkeypatch):
     """the UI is realtime on a core of its own, and threads that stay there never get to help"""
