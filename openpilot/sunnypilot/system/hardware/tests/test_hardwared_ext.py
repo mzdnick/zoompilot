@@ -4,13 +4,16 @@ Copyright (c) 2026-, Zeph Leggett.
 This file is part of zoompilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
+from pathlib import Path
 from types import SimpleNamespace
 
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import ParamKeyFlag
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import HANDBACK_WAIT_T, REQUEST_KEY
 from openpilot.sunnypilot.selfdrive.car.tests.fakes import FakeClock, FakeParams, answer
 from openpilot.sunnypilot.system.hardware import hardwared_ext
-from openpilot.sunnypilot.system.hardware.hardwared_ext import ACCELERATOR_OFF_WAIT_T, HardwaredExt
+from openpilot.sunnypilot.system.hardware.hardwared_ext import (ACCELERATOR_OFF_WAIT_T, BIG_CORES_CAP, MENU_BOOST_MAX_TEMP,
+                                                                   MENU_BOOST_RESUME_TEMP, HardwaredExt)
 
 
 def _ext(**values):
@@ -23,6 +26,76 @@ def _ext(**values):
 
 def _device(chestnut=False):
   return SimpleNamespace(chestnutPresent=chestnut)
+
+
+class TestMenuBoost:
+  def _boost(self, monkeypatch):
+    ext, _, _ = _ext()
+    writes = []
+    monkeypatch.setattr(ext, "set_big_cores_max", writes.append)
+    return ext, writes
+
+  def test_parked_with_the_screen_on(self, monkeypatch):
+    ext, writes = self._boost(monkeypatch)
+    ext.update_menu_boost(True, False, 40.)
+    ext.update_menu_boost(True, False, 40.)
+    assert writes == [True]
+
+  def test_capped_again_when_the_car_starts(self, monkeypatch):
+    ext, writes = self._boost(monkeypatch)
+    ext.update_menu_boost(True, False, 40.)
+    ext.update_menu_boost(False, False, 40.)
+    ext.update_menu_boost(False, False, 40.)
+    assert writes == [True, False]
+
+  def test_never_while_driving(self, monkeypatch):
+    ext, writes = self._boost(monkeypatch)
+    ext.update_menu_boost(False, False, 40.)
+    assert writes == []
+
+  def test_backs_off_when_hot(self, monkeypatch):
+    ext, writes = self._boost(monkeypatch)
+    for temp in (40., MENU_BOOST_MAX_TEMP - 1, MENU_BOOST_MAX_TEMP, MENU_BOOST_MAX_TEMP - 1, MENU_BOOST_RESUME_TEMP - 1):
+      ext.update_menu_boost(True, False, temp)
+    assert writes == [True, False, True]
+
+  def test_screen_off_leaves_the_offline_cores_alone(self, monkeypatch):
+    ext, writes = self._boost(monkeypatch)
+    ext.update_menu_boost(True, False, 40.)
+    ext.update_menu_boost(True, True, 40.)
+    assert writes == [True]
+    ext.update_menu_boost(True, False, 40.)  # set_power_save capped them as the screen came on
+    assert writes == [True, True]
+
+  def test_a_failed_write_is_retried(self, monkeypatch):
+    ext, _ = self._boost(monkeypatch)
+    ext.update_menu_boost(True, False, 40.)
+
+    def fail(_):
+      raise FileNotFoundError
+    monkeypatch.setattr(ext, "set_big_cores_max", fail)
+    ext.update_menu_boost(False, False, 40.)
+    assert ext.menu_boost
+    writes = []
+    monkeypatch.setattr(ext, "set_big_cores_max", writes.append)
+    ext.update_menu_boost(False, False, 40.)
+    assert writes == [False]
+
+  def test_only_the_3x_is_boosted(self, monkeypatch, tmp_path):
+    monkeypatch.setattr(hardwared_ext, "BIG_CORES", str(tmp_path))
+    (tmp_path / "cpuinfo_max_freq").write_text("2649600\n")
+    cap = tmp_path / "scaling_max_freq"
+    for device, expected in (("mici", BIG_CORES_CAP), ("tizi", "2649600")):
+      cap.write_text(BIG_CORES_CAP)
+      monkeypatch.setattr(hardwared_ext, "HARDWARE", SimpleNamespace(get_device_type=lambda device=device: device))
+      HardwaredExt.set_big_cores_max(True)
+      assert cap.read_text() == expected
+    HardwaredExt.set_big_cores_max(False)
+    assert cap.read_text() == BIG_CORES_CAP
+
+  def test_cap_matches_set_power_save(self):
+    source = (Path(BASEDIR) / "openpilot/common/hardware/comma/hardware.py").read_text()
+    assert f"sudo_write('{BIG_CORES_CAP}'" in source
 
 
 class TestOnroadCycle:

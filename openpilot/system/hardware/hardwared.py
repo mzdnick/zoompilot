@@ -427,6 +427,7 @@ def hardware_thread(end_event, hw_queue) -> None:
     if should_pwrsave != pwrsave or (count == 0):
       HARDWARE.set_power_save(should_pwrsave)
     pwrsave = should_pwrsave
+    ext.update_menu_boost(not onroad_conditions["ignition"] and not should_start, pwrsave, all_comp_temp)
 
     if should_start:
       off_ts = None

@@ -7,14 +7,22 @@ See the LICENSE.md file in the root directory for more details.
 import time
 from collections.abc import Callable
 
+from openpilot.common.hardware import HARDWARE
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.utils import sudo_write
 from openpilot.sunnypilot import jetlink_adapter
 from openpilot.sunnypilot.selfdrive.car.stock_ecu_handback import StockEcuHandBackGate
 
 # the longest a shutdown waits on the accelerator: jetlink's own deadline
 # (SHUTDOWN_TIMEOUT) and 5 s, so a jetlink regression never keeps a comma on
 ACCELERATOR_OFF_WAIT_T = 25.0 + 5.0
+
+# the big cores draw the UI. Parked, they may pass set_power_save's cap to draw the menus at 60 fps
+BIG_CORES = "/sys/devices/system/cpu/cpufreq/policy4"
+BIG_CORES_CAP = "1689600"  # kHz, as set_power_save sets it
+MENU_BOOST_MAX_TEMP = 70.0  # C, below hardwared's OFFROAD_DANGER_TEMP
+MENU_BOOST_RESUME_TEMP = 62.0
 
 
 class HardwaredExt:
@@ -51,6 +59,7 @@ class HardwaredExt:
     self.chestnut_seen = params.get_bool("ChestnutSeen")
     # the EPS firmware page holds the device offroad (EpsFlashPage heartbeat); held from after the hand-back
     self.eps_page_held = False
+    self.menu_boost = False
 
   @property
   def powering_off(self) -> bool:
@@ -66,6 +75,30 @@ class HardwaredExt:
     if device_state.chestnutPresent and not self.chestnut_seen:
       self.chestnut_seen = True
       self.params.put_bool("ChestnutSeen", True)
+
+  def update_menu_boost(self, parked: bool, power_save: bool, temp: float) -> None:
+    """Lift the big cores' clock cap while the menus show in a parked car, and put it back for a drive or when hot.
+    Runs after set_power_save, which puts the cap back itself when the screen comes on."""
+    boost = parked and not power_save and temp < (MENU_BOOST_MAX_TEMP if self.menu_boost else MENU_BOOST_RESUME_TEMP)
+    if boost == self.menu_boost:
+      return
+    if not power_save:  # else the big cores are offline, and their cpufreq policy with them
+      try:
+        self.set_big_cores_max(boost)
+      except OSError:
+        cloudlog.exception("failed to set the big cores' clock cap")
+        return  # tried again on the next loop
+    self.menu_boost = boost
+
+  @staticmethod
+  def set_big_cores_max(boost: bool) -> None:
+    if HARDWARE.get_device_type() != "tizi":  # the comma four's small screen holds 60 fps under the cap
+      return
+    freq = BIG_CORES_CAP
+    if boost:
+      with open(f"{BIG_CORES}/cpuinfo_max_freq") as f:
+        freq = f.read().strip()
+    sudo_write(freq, f"{BIG_CORES}/scaling_max_freq")
 
   def shutdown_ready(self, should_shutdown: bool, off_ts: float | None) -> bool:
     """True once hardwared may put DoShutdown. From the first should_shutdown on, the power
