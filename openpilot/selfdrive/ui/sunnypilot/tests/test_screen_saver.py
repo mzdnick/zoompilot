@@ -142,6 +142,22 @@ class TestLogoRibbon:
         assert not seen.any()
 
   @SCREENS
+  def test_nothing_jumps(self, size):
+    """In slow motion hardly anything changes from one frame to the next. What does is something that moves in steps"""
+    picture = LogoRibbon(*size, 1260)
+    t, most, last = _run(picture, 49), 0, None
+    n = 8 if size[0] > 1000 else 4
+    for _ in range(360):
+      t += 1 / 240
+      picture.update(t, 1 / 240)
+      shot = picture.paint_screen(t)[..., :3].astype(np.float32)
+      shot = shot.reshape(size[1] // n, n, size[0] // n, n, 3).mean(axis=(1, 3))
+      if last is not None:
+        most = max(most, np.abs(shot - last).max())
+      last = shot
+    assert most < 5
+
+  @SCREENS
   def test_ribbon_passes_in_front_of_stripes_and_behind_them(self, size):
     picture = LogoRibbon(*size)
     t = _run(picture, 22)

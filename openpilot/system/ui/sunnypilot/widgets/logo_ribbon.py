@@ -560,21 +560,28 @@ class LogoRibbon:
 
   def _ribbon_colors(self, hues: np.ndarray) -> np.ndarray:
     """the ribbon's own color at each stripe"""
-    col = np.clip(self._stripe_px()[:, 0] / self.step, 0, self.w - 1).astype(int)
-    tint = self.linear[np.rint(hues[col]).astype(int) * LEVELS + int(self.scale * .5)]
+    hue = np.interp(self._stripe_px()[:, 0] / self.step, np.arange(self.w) + .5, hues)
+    here, part = hue.astype(int), (hue % 1)[:, None]                              # between two tables, or it would change in steps
+    tint = self.linear[here * LEVELS + int(self.scale * .5)] * (1 - part)
+    tint += self.linear[np.minimum(here + 1, HUE_STEPS - 1) * LEVELS + int(self.scale * .5)] * part
     return (tint / tint.max(axis=1, keepdims=True) * HUES[self.hue].max()).astype(np.float32)
 
   def _lit_spots(self, tint: np.ndarray) -> np.ndarray:
     """the light of every cell of the stripes, where it is on a map 1/4 the light map's size. Red, green and blue"""
     h, w = self.h // 4, self.w // 4
     x, y = ((self._stripe_px()[:, i, None, None] + v * self.unit) / (4 * self.step) for i, v in enumerate(CELL_AT))
-    at = np.clip(y, 0, h - 1).astype(np.intp) * w + np.clip(x, 0, w - 1).astype(np.intp)
+    # each shares its light between the four spots around it. All of it in the nearest would jump there from the last one
+    x, y = np.clip(x - .5, 0, w - 1.01), np.clip(y - .5, 0, h - 1.01)
+    left, top = x.astype(np.intp), y.astype(np.intp)
+    x, y, at = x - left, y - top, top * w + left
+    at = np.stack([at, at + 1, at + w, at + w + 1])
+    share = np.stack([(1 - y) * (1 - x), (1 - y) * x, y * (1 - x), y * x])
     metal = METAL[:, None] * np.minimum(1.3 * self.lit.mean(axis=(1, 2)), 1)[:, None]
     core, left = PAINT[:, 1], self.paint[..., None]
     own = core * (1 - metal) + tint * (1.25 * core.max(axis=1, keepdims=True) * metal)
     color = own[:, None, None] * left + tint[:, None, None] * (CLEAR_CORE * (1 - left))
     color *= (self.lit * (CELL_W * CELL_H)[:, None, None] * (self.unit / self.step / 4) ** 2)[..., None]
-    return np.stack([np.bincount(at.reshape(-1), color[..., i].reshape(-1), w * h) for i in range(3)]).reshape(3, h, w)
+    return np.stack([np.bincount(at.reshape(-1), (share * color[..., i]).reshape(-1), w * h) for i in range(3)]).reshape(3, h, w)
 
   # ***** the picture *****
 

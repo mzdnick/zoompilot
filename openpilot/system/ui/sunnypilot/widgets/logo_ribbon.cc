@@ -273,12 +273,12 @@ void add_threads(const Frame &f, int layer, int from, int to, const std::vector<
 
         for (int p = 0; p < parts; p++) {
           float at_row = row + rise * ((p + .5f) * per_part - .5f);
-          if (at_row <= 0 || at_row >= h - 1) continue;
-          int top = (int)at_row;
+          if (at_row <= -1 || at_row >= h) continue;
+          int top = (int)(at_row + 1) - 1;
           float low = at_row - top, high = 1 - low;
           float *at_spot = total + top * w + col;
-          at_spot[0] += amount * high;
-          at_spot[w] += amount * low;
+          if (top >= 0) at_spot[0] += amount * high;
+          if (top < h - 1) at_spot[w] += amount * low;
           for (int k = 0; k < boxes; k++) {
             int s = in[k], r = top - up[s];
             if (r < 0 || r >= tall - 1) continue;
@@ -293,7 +293,7 @@ void add_threads(const Frame &f, int layer, int from, int to, const std::vector<
             }
           }
           if (f.dyed) {
-            float *d = dyed + (top / block) * small_w + col / block;
+            float *d = dyed + (std::max(top, 0) / block) * small_w + col / block;
             int size = small_w * (f.h / 4);
             d[0] += amount * per_block;
             for (int c = 0; c < 4; c++) d[(c + 1) * size] += carried[c];
@@ -431,13 +431,17 @@ void color_row(const Frame &f, int r, float *work) {
 
   // each stripe's shadow falls on what is behind it, and not on what is in front
   for (int s = 0; s < STRIPES; s++) {
-    int cx = f.box_at[s][0] + f.box_w / 2, cy = f.box_at[s][1] + f.box_h / 2, at = r - cy + f.shade_h;
-    if (at < 0 || at >= 2 * f.shade_h) continue;
-    const float *shade = f.shade + (s * 2 * f.shade_h + at) * 2 * f.shade_w - (cx - f.shade_w);
+    // it moves smoothly, though the box only moves by four points at a time
+    float mid_x = f.middle[s][0] / f.step, mid_y = f.middle[s][1] / f.step, down = r - mid_y + f.shade_h;
+    int cx = (int)std::floor(mid_x), at = (int)std::floor(down);
+    if (at < 0 || at >= 2 * f.shade_h - 1) continue;
+    float part_x = mid_x - cx, part_y = down - at, a = (1 - part_y) * (1 - part_x), b = (1 - part_y) * part_x, c = part_y * (1 - part_x), d = part_y * part_x;
+    const float *shade = f.shade + (s * 2 * f.shade_h + at) * 2 * f.shade_w - (cx - f.shade_w), *below = shade + 2 * f.shade_w;
     const float *front = f.front + (s * f.box_h + r - f.box_at[s][1]) * f.box_w - f.box_at[s][0];
-    int use = std::min(f.shade_w, f.box_use[s]);
+    int use = std::min(f.shade_w, f.box_use[s]) - 4;                               // it may be that far from the box's middle
     for (int x = std::max(cx - use, 0); x < std::min(cx + use, w); x++) {
-      light[x] *= 1 - shade[x] * (1 - std::min(front[x] / std::max(total[x], 1e-3f), 1.f));
+      float dark = a * shade[x] + b * shade[x - 1] + c * below[x] + d * below[x - 1];
+      light[x] *= 1 - dark * (1 - std::min(front[x] / std::max(total[x], 1e-3f), 1.f));
     }
   }
 
@@ -508,6 +512,10 @@ struct Face {
 // the screen pixel a stripe's sprite begins at. It lies on whole pixels, and its points are where those are, so that it moves smoothly
 inline int begins(float middle, int size) { return (int)std::ceil(middle - size / 2.f - .5f); }
 
+// and how far that is from where it should. A face shaded at fewer points than there are pixels is shaded at the same spots
+// of the stripe however it moves, and laid down this much off: its rim is so thin that other spots would look different
+inline float off(float middle, int size) { return begins(middle, size) - (middle - size / 2.f); }
+
 // a row of a stripe's face: a glossy black dome that mirrors the ribbon, lit from within by its own paint
 void paint_row(const Frame &f, int s, int r, uint32_t *out) {
   int step = f.step, w = f.sprite_w[s] / step, table_w = f.surface_w[s], table_h = f.surface_h[s], q = 4 * step;
@@ -519,7 +527,8 @@ void paint_row(const Frame &f, int s, int r, uint32_t *out) {
   const float *lit_map = f.lit + s * f.rows * f.cols, *paint_map = f.paint + s * f.rows * f.cols;
   const float inv_q = 1.f / q, inv_step = 1.f / step, mid_x = f.middle[s][0], mid_y = f.middle[s][1];
   const float left = f.box_at[s][0] * step, up = f.box_at[s][1] * step;
-  const float off_x = begins(mid_x, f.sprite_w[s]) - mid_x, hy = (r + .5f) * step + begins(mid_y, f.sprite_h[s]) - mid_y;
+  const float off_x = (step > 1 ? 0 : off(mid_x, f.sprite_w[s])) - f.sprite_w[s] / 2.f;
+  const float hy = (r + .5f) * step + (step > 1 ? 0 : off(mid_y, f.sprite_h[s])) - f.sprite_h[s] / 2.f;
 
   for (int c = 0; c < w; c++) {
     float hx = (c + .5f) * step + off_x, qx, qy, t[TEXEL];
@@ -613,13 +622,14 @@ inline void mix_bytes(const uint8_t *__restrict p, const uint8_t *__restrict q, 
   for (int x = 0; x < count; x++) out[x] = (uint16_t)(p[x] * (uint16_t)(256 - k) + q[x] * (uint16_t)k + 128) >> 8;
 }
 
-// a row of the screen out of a picture 1/n its size, w points wide and with room for one more on either side
-void grow_pixels(const uint32_t *map, int w, int h, int n, int r, uint32_t *__restrict out, uint32_t *work) {
+// a row of the screen out of a picture 1/n its size, w points wide and with room for one more on either side.
+// The screen's pixels are off_x and off_y, half of one at most, right of and below where they would be
+void grow_pixels(const uint32_t *map, int w, int h, int n, int r, uint32_t *__restrict out, uint32_t *work, float off_x = 0, float off_y = 0) {
   if (n == 1) {
     std::memcpy(out, map + r * w, w * 4);
     return;
   }
-  float at = (r + .5f) / n - .5f;
+  float at = (r + .5f + off_y) / n - .5f;
   int above = (int)std::floor(at), k = (int)((at - above) * 256 + .5f);
   const uint32_t *p = map + std::clamp(above, 0, h - 1) * w, *q = map + std::clamp(above + 1, 0, h - 1) * w;
   uint32_t *row = work + 1, *side = row + w + 1;
@@ -627,7 +637,7 @@ void grow_pixels(const uint32_t *map, int w, int h, int n, int r, uint32_t *__re
   else mix_bytes((const uint8_t *)p, (const uint8_t *)q, k, w * 4, (uint8_t *)row);
   row[-1] = row[0];
   row[w] = row[w - 1];
-  if (n == 3) {                                                                   // the big screen: all three at once
+  if (n == 3 && off_x == 0) {                                                     // the big screen: all three at once
     uint32_t *__restrict before = side, *__restrict after = side + w;
     mix_bytes((const uint8_t *)row, (const uint8_t *)(row - 1), 85, w * 4, (uint8_t *)before);
     mix_bytes((const uint8_t *)row, (const uint8_t *)(row + 1), 85, w * 4, (uint8_t *)after);
@@ -639,7 +649,7 @@ void grow_pixels(const uint32_t *map, int w, int h, int n, int r, uint32_t *__re
     return;
   }
   for (int i = 0; i < n; i++) {
-    float shift = (i + .5f) / n - .5f;
+    float shift = (i + .5f + off_x) / n - .5f;
     int t = (int)(std::fabs(shift) * 256 + .5f);
     const uint32_t *from = row;
     if (t) {
@@ -677,7 +687,7 @@ void screen_row(const Frame &f, const Faces &faces, const Face *turned, int y, u
     while (b - SKIP > a && !covered(b - SKIP)) b -= SKIP;
     std::memset(alpha + b, 0, w - b);
     while (b > a && covered(b) != 255) b--;
-    grow_pixels(faces.data.data() + faces.at[s], w / n, h / n, n, r, face, work);
+    grow_pixels(faces.data.data() + faces.at[s], w / n, h / n, n, r, face, work, off(f.middle[s][0], w), off(f.middle[s][1], h));
     int left = std::max(0, -x0), right = std::min(w, f.width - x0);
     auto blend = [&](int from, int to) {
       for (int c = std::max(from, left); c < std::min(to, right); c++) {
