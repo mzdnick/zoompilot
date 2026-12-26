@@ -82,13 +82,13 @@ def _stripes() -> Stripes:
 
 
 STRIPES = _stripes()
-# white pearl, silver, polymetal gray, eternal blue, deep crystal blue, jet black, soul red, machine gray.
+# eternal blue, deep crystal blue, white pearl, silver, polymetal gray, machine gray, soul red, jet black.
 # Each paint lit from within: through the body, and at the core. The dark paints are lifted so they still read
 PAINT = np.array([
-  [(.50, .48, .44), (.98, .95, .88)], [(.215, .230, .250), (.58, .61, .65)], [(.075, .108, .135), (.26, .345, .41)],
-  [(.028, .120, .330), (.13, .37, .84)], [(.012, .050, .200), (.05, .17, .62)], [(.028, .030, .040), (.105, .115, .15)],
-  [(.42, .006, .014), (1.0, .045, .06)], [(.058, .064, .072), (.170, .186, .208)]], np.float32)
-METAL = np.array([.10, .22, .15, 0, 0, .45, 0, .55], np.float32)  # how far a lit paint takes on the ribbon's color
+  [(.028, .120, .330), (.13, .37, .84)], [(.012, .050, .200), (.05, .17, .62)], [(.50, .48, .44), (.98, .95, .88)],
+  [(.215, .230, .250), (.58, .61, .65)], [(.075, .108, .135), (.26, .345, .41)], [(.058, .064, .072), (.170, .186, .208)],
+  [(.42, .006, .014), (1.0, .045, .06)], [(.028, .030, .040), (.105, .115, .15)]], np.float32)
+METAL = np.array([0, 0, .10, .22, .15, .55, 0, .45], np.float32)  # how far a lit paint takes on the ribbon's color
 # Light soaks into a stripe where the ribbon is on it, spreads through the enamel and fades: a grid of cells per stripe
 ROWS, COLS = 3, 24
 CELL_W, CELL_H = 2 * STRIPES.half_w / COLS, 2 * STRIPES.half_h / ROWS
@@ -109,9 +109,9 @@ OVER_STRIPE = 0.90                # how far the ribbon takes on a lit stripe's c
 CLEAR_BODY, CLEAR_CORE = 0.03, 0.25  # a stripe without paint, next to the ribbon's color
 DYE_FADE = 3.2                    # how fast paint fades along the strip
 # the paint the ribbon carries off from each stripe, and how readily: the grays would only bleach it
-DYES = np.array([(1., .97, .90), (.80, .84, .90), (.45, .62, .76), (.16, .50, 1.),
-                 (.10, .28, 1.), (.34, .36, .50), (1., .05, .07), (.62, .62, .66)], np.float32)
-GIVES = np.array([.55, .45, .8, 1, 1, .25, 1, .12], np.float32)
+DYES = np.array([(.16, .50, 1.), (.10, .28, 1.), (1., .97, .90), (.80, .84, .90),
+                 (.45, .62, .76), (.62, .62, .66), (1., .05, .07), (.34, .36, .50)], np.float32)
+GIVES = np.array([1, 1, .55, .45, .8, .12, 1, .25], np.float32)
 
 TABLE_RIM = 30                    # a stripe's surface is looked up on a fine grid, that reaches this many logo units past it
 # the windows its gloss reflects: direction, brightness
