@@ -12,7 +12,7 @@ from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
-from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, SCREEN_SAVER_FPS
+from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
 from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
 
 if gui_app.sunnypilot_ui():
@@ -72,8 +72,9 @@ class MainLayout(Widget):
     # the cameras run at 20 Hz: a camera view gains nothing from more frames, and takes the most time to draw
     top = gui_app.get_active_widget()
     camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
-    other = SCREEN_SAVER_FPS if isinstance(top, ScreenSaverSP) else MENU_FPS
-    gui_app.set_target_fps(self._camera_fps if camera else other)
+    # the screen saver draws on every core. On a 3X, 33 fps looked much the same as 20, and the fan could be heard
+    stock_rate = camera or isinstance(top, ScreenSaverSP)
+    gui_app.set_target_fps(self._camera_fps if stock_rate else MENU_FPS)
 
   @property
   def paints_background(self) -> bool:

@@ -18,8 +18,6 @@ OFFSCREEN = os.getenv("OFFSCREEN") == "1"
 PANEL_FPS = 60  # the panels' refresh rate
 # the big UI's rate on every screen without a camera view. FPS still sets one rate for everything
 MENU_FPS = int(os.getenv("UI_MENU_FPS", os.getenv("FPS", str(PANEL_FPS))))
-# the big UI's screen saver takes too long on a 3X for 60, and 30 is every second refresh
-SCREEN_SAVER_FPS = int(os.getenv("FPS", "30"))
 
 
 class GuiApplicationExt:
@@ -62,16 +60,8 @@ class GuiApplicationExt:
       return
     self._target_fps = fps
     if not OFFSCREEN:
-      rl.set_target_fps(self._timer_fps(fps) if COMMA_HARDWARE else fps)
-
-  @staticmethod
-  def _timer_fps(fps: int) -> int:
-    """what raylib's own timer is set to on a comma, where every frame ends at a refresh of the panel"""
-    if fps >= PANEL_FPS:
-      return 0                    # the refresh paces the frames: a timer beside it drifts and drops some
-    if 2 * fps >= PANEL_FPS:
-      return round(1.1 * fps)     # it only has to outlast the first refresh. A timer as long as two drifts past the second
-    return fps
+      # at the panel's rate the vblank paces the frames: a timer beside it drifts and drops some
+      rl.set_target_fps(0 if COMMA_HARDWARE and fps >= PANEL_FPS else fps)
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""
