@@ -81,6 +81,22 @@ class TestLogoRibbon:
       seen_dark |= off > 12
     assert seen_lit.all() and seen_dark.sum() >= 7, "five minutes should show them both ways, but for one mid-screen that is rarely left alone"
 
+  @SCREENS
+  def test_unlit_stripes_still_read(self, size):
+    """even jet black stands off the background, with the ribbon elsewhere"""
+    picture = LogoRibbon(*size)
+    t, seen = 0.0, np.zeros(8, bool)
+    while not seen.all() and t < 900:
+      t = _run(picture, 1, t=t)
+      unlit = ~seen & (picture.lit.max(axis=(1, 2)) < .01) & (_gap(picture, t, whole=True) > .1)
+      if unlit.any():
+        shown = picture.paint_screen(t)[..., :3].max(axis=2)
+        for i in np.flatnonzero(unlit):
+          x, y = picture._stripe_px()[i].astype(int)
+          assert 18 < shown[y - 1:y + 2, x - 5:x + 6].mean() < 60, i
+        seen |= unlit
+    assert seen.sum() >= 7
+
   def test_light_soaks_in_from_the_side_touched(self):
     picture = LogoRibbon(536, 240)
     touch = np.zeros((8, ROWS, COLS))

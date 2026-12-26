@@ -585,6 +585,8 @@ void paint_row(const Frame &f, int s, int r, uint32_t *out) {
     float hides = 1 - .80f * smoothstep(.02f, .30f, .8f * soft + .5f * front), hot = smoothstep(.5f, 3, front);
     float taken = f.over_stripe * std::min(1.6f * lit, 1.f) * paint;
 
+    // an unlit stripe rests at a share of its own brightness, and the dark paints no lower than the rest, so the Z always reads
+    float rest = std::max(.045f, .032f / std::max(body_max, 1e-6f));
     static const float WARM[3] = {1, .97f, .93f}, HOT[3] = {1, .93f, .88f}, SPARK[3] = {.55f, .52f, .50f};
     float inner = std::min((.45f + .75f * deep) * lit, 1.2f), fall = .42f + .74f * deep;
     // metal takes on the ribbon's color
@@ -595,7 +597,7 @@ void paint_row(const Frame &f, int s, int r, uint32_t *out) {
       pure_max = std::max(pure_max, core[i]);
     }
     for (int i = 0; i < 3; i++) {
-      float color = tint[i] * (wide * (body[i] * .55f + .035f) + sharp * mirror) + body[i] * .045f;
+      float color = tint[i] * (wide * (body[i] * .55f + .035f) + sharp * mirror) + body[i] * rest;
       color += tint[i] * (.45f + .55f * core[i] / pure_max) * behind;
       float glow = (body[i] * .62f + (core[i] - body[i] * .62f) * inner) * fall + core[i] * lip;
       color += glow * 1.35f * lit + gloss * WARM[i] * (lit * lit * (.42f + .30f * core[i]) + .02f);
