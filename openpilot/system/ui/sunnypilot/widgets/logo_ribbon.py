@@ -518,7 +518,7 @@ class LogoRibbon:
     # the threads that run through each stripe take on its paint
     hit = 1 - _smoothstep(0, .06, np.abs(above) - half)
     hit *= (touch * self.paint).sum(axis=(1, 2)) / (touch.sum(axis=(1, 2)) + 1.0)
-    follow = np.where(self.dye > .02, 1 - np.exp(-6 * hit * dt), 1)[:, None]      # paint already on its way stays where it is on the strip
+    follow = np.where(self.dye > .02, 1 - np.exp(-2.5 * hit * dt), 1)[:, None]    # paint already on its way stays where it is on the strip
     hit *= GIVES
     self.dye += (hit - self.dye) * (1 - np.exp(-dt * np.where(hit > self.dye, 1.2, .5)))
     width = np.interp(x, cx, up)

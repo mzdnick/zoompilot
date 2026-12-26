@@ -261,9 +261,10 @@ class TestLogoRibbon:
       picture._carry(touch * 0, .02)
     assert picture.paint.min() > .95
 
-  def test_paint_never_jumps(self):
+  @pytest.mark.parametrize("start", [0, 600])
+  def test_paint_never_jumps(self, start):
     """not even when the strip turns edge-on at a stripe and shows its other side"""
-    picture = LogoRibbon(536, 240)
+    picture = LogoRibbon(536, 240, start)
     t, last = 0.0, None
     for _ in range(3000):
       t = _run(picture, .05, t=t)
