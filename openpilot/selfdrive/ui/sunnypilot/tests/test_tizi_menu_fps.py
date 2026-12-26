@@ -81,6 +81,13 @@ def test_screen_saver_has_its_own_rate(gui, layout, params):
   assert gui.target_fps == MENU_FPS
 
 
+def test_the_timer_leaves_the_pace_to_the_panel(gui):
+  """a frame is shown at a refresh, 16.7 ms apart. A timer just as long as two of them would now and then miss the second"""
+  assert gui._timer_fps(60) == 0
+  assert 1 / 60 < 1 / gui._timer_fps(30) < .95 * 2 / 60
+  assert gui._timer_fps(20) == 20  # the camera views, as stock
+
+
 def test_animations_run_at_the_rate_they_draw_at(layout):
   from openpilot.selfdrive.ui.layouts.main import MainState
   from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
