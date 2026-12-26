@@ -11,7 +11,7 @@ import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import LogoRibbon
+from openpilot.system.ui.sunnypilot.widgets.logo_ribbon import HUES, LogoRibbon
 from openpilot.system.ui.widgets import Widget
 
 FADE_IN = 1.5  # s from black to full brightness
@@ -72,8 +72,8 @@ class ScreenSaverSP(Widget):
 
     now = time.monotonic()
     if self._picture is None:
-      # the ribbon never repeats, so each run starts somewhere else along its drift
-      self._picture = LogoRibbon(int(rect.width), int(rect.height), random.uniform(0, 3600))
+      # the ribbon never repeats, so each run starts somewhere else along its drift, and in any of its colors
+      self._picture = LogoRibbon(int(rect.width), int(rect.height), random.uniform(0, 3600), random.randrange(len(HUES)))
       self._start_time = self._last_draw = now
     t = now - self._start_time
     self._picture.update(t, min(now - self._last_draw, 0.5))

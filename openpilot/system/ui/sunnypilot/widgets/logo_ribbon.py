@@ -252,7 +252,7 @@ class Grids:
 
 
 class LogoRibbon:
-  def __init__(self, width: int, height: int, seed_time: float = 0.0):
+  def __init__(self, width: int, height: int, seed_time: float = 0.0, hue: int = 0):
     self.width, self.height = width, height
     self.start = seed_time              # where in its endless drift the ribbon begins
     self.big = width > 1000
@@ -268,7 +268,7 @@ class LogoRibbon:
     self.scale = LEVELS / math.sqrt(LIGHT_MAX * 1.8)
     self.light = ((np.arange(LEVELS) + .5) / self.scale) ** 2
     self.tone8 = np.rint(255 * _tone(self.light)).astype(np.uint8)
-    self.hue, self.hue_time, self.hues_made = 0, 0.0, 0
+    self.hue, self.hue_time, self.hues_made = hue, 0.0, 0  # the color it begins in
     self.linear = np.zeros((HUE_STEPS * LEVELS, 3), np.float32)
     self.colors = np.zeros(HUE_STEPS * LEVELS, np.uint32)
     self._make_colors(1)

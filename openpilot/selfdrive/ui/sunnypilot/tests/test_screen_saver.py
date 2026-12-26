@@ -351,6 +351,14 @@ class TestLogoRibbon:
     _run(picture, HUE_TRAVEL / 2 + .2, t=t)
     assert picture.hue == 1 and not picture._hue_steps(picture.s).any()
 
+  def test_the_last_color_leads_back_to_the_first(self):
+    picture = LogoRibbon(536, 240, hue=len(logo_ribbon.HUES) - 1)
+    t = _run(picture, HUE_HOLD + HUE_TRAVEL / 2)
+    assert picture._hue_steps(picture.s).max() > 0
+    picture.paint_screen(t)
+    _run(picture, HUE_TRAVEL / 2 + .2, t=t)
+    assert picture.hue == 0
+
 
 class TestScreenSaver:
   @pytest.fixture
@@ -384,6 +392,17 @@ class TestScreenSaver:
       clock[0] += 0.5
     assert brightness[0] == 0
     assert brightness == sorted(brightness) and brightness[-1] > 5
+
+  def test_begins_in_any_color(self, gui, saver):
+    begun = set()
+    for _ in range(100):
+      self._frame(gui, saver)
+      begun.add(saver._picture.hue)
+      saver.hide_event()
+      saver.initialize()
+      if len(begun) == len(logo_ribbon.HUES):
+        return
+    raise AssertionError(f"only ever began in {begun}")
 
   def test_ends_after_its_timeout(self, gui, saver, clock):
     self._frame(gui, saver)
