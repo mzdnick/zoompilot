@@ -864,9 +864,12 @@ struct CarStateZP @0xc879af11c43cb400 {
   # Why the radar race's monitor (Mazda carstate update_race) says the race is lost, while it does: the PCM's
   # radar-cruise inhibit, its echo showing the radar's command, or a frozen echo. none otherwise and on other cars.
   raceLost @9 :RaceLost;
+  # The car has reported key-off (Mazda: 0x9E left the run state), ahead of panda's ignitionCan
+  # sample. Nothing raised from then until the device is offroad is a fault: selfdrived drops it.
+  keyOff @10 :Bool;
   # Tire pressures and air temperatures read from the car over diagnostics (opendbc
   # sunnypilot/car/mazda/tpms.py), on the brands whose carstate reads them. Default on every other car.
-  tpms @10 :Tpms;
+  tpms @11 :Tpms;
 
   struct Tpms {
     # In the order of the module's DIDs, not by wheel: slot i is pressure DID 0x2A05+i and temperature
