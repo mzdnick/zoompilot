@@ -18,6 +18,8 @@ OFFSCREEN = os.getenv("OFFSCREEN") == "1"
 PANEL_FPS = 60  # the panels' refresh rate
 # the big UI's rate on every screen without a camera view. FPS still sets one rate for everything
 MENU_FPS = int(os.getenv("UI_MENU_FPS", os.getenv("FPS", str(PANEL_FPS))))
+# the big UI's screen saver takes 20 to 22 ms a frame on a 3X: too long for 60, and 30 is every second refresh
+SCREEN_SAVER_FPS = int(os.getenv("FPS", "30"))
 
 
 class GuiApplicationExt:

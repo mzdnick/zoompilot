@@ -68,13 +68,14 @@ def test_cabin_camera_preview_keeps_the_camera_rate(gui, layout, monkeypatch):
   assert gui.target_fps == MENU_FPS
 
 
-def test_screen_saver_keeps_the_stock_rate(gui, layout, params):
-  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
+def test_screen_saver_has_its_own_rate(gui, layout, params):
+  from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, SCREEN_SAVER_FPS
   from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
   saver = ScreenSaverSP(params=params)
+  assert SCREEN_SAVER_FPS == 30
   gui.push_widget(saver)
   layout._update_fps()
-  assert gui.target_fps == CAMERA_FPS
+  assert gui.target_fps == SCREEN_SAVER_FPS
   gui.pop_widget()
   layout._update_fps()
   assert gui.target_fps == MENU_FPS
