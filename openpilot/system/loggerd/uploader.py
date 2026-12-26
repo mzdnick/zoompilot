@@ -61,7 +61,8 @@ def listdir_by_creation(d: str) -> list[str]:
     return []
 
 def clear_locks(root: str) -> None:
-  for logdir in os.listdir(root):
+  """Removes the locks a power loss left behind. Only safe while loggerd isn't running: manager does it at startup."""
+  for logdir in listdir_by_creation(root):
     path = os.path.join(root, logdir)
     try:
       for fname in os.listdir(path):
@@ -232,8 +233,6 @@ def main(exit_event: threading.Event | None = None) -> None:
     set_core_affinity([0, 1, 2, 3])
   except Exception:
     cloudlog.exception("failed to set core affinity")
-
-  clear_locks(Paths.log_root())
 
   params = Params()
   dongle_id = params.get("DongleId")
