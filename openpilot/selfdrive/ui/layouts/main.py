@@ -12,8 +12,7 @@ from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.selfdrive.ui.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
-from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS
-from openpilot.system.ui.sunnypilot.widgets.screen_saver import ScreenSaverSP
+from openpilot.system.ui.sunnypilot.lib.application import MENU_FPS, MENU_IDLE
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
@@ -34,9 +33,10 @@ class MainLayout(Widget):
 
     self._pm = messaging.PubMaster(['bookmarkButton', 'userBookmark'])
 
-    # zoompilot: the stock rate for the camera views, MENU_FPS for the rest. Each widget is built at the rate it
+    # zoompilot: the stock rate for the camera views, MENU_FPS for the rest while in use. Each widget is built at the rate it
     # draws at, as its animations keep the time step they are made with
     self._camera_fps = gui_app.target_fps
+    self._last_touch = time.monotonic()
     onroad_layout = AugmentedRoadView()
     gui_app.set_target_fps(MENU_FPS)
 
@@ -72,9 +72,11 @@ class MainLayout(Widget):
     # the cameras run at 20 Hz: a camera view gains nothing from more frames, and takes the most time to draw
     top = gui_app.get_active_widget()
     camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
-    # the screen saver draws on every core. On a 3X, 33 fps looked much the same as 20, and the fan could be heard
-    stock_rate = camera or isinstance(top, ScreenSaverSP)
-    gui_app.set_target_fps(self._camera_fps if stock_rate else MENU_FPS)
+    # and a menu nobody touches stands still: more frames only draw the same picture again
+    if gui_app.mouse_events:
+      self._last_touch = time.monotonic()
+    idle = time.monotonic() - self._last_touch > MENU_IDLE
+    gui_app.set_target_fps(self._camera_fps if camera or idle else MENU_FPS)
 
   @property
   def paints_background(self) -> bool:
