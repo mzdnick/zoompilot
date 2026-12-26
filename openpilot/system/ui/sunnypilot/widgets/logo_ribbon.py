@@ -38,9 +38,9 @@ SPAN = 3.3                        # length of the strip, which runs off both sid
 BRIGHTNESS = 0.55
 LIGHT_MAX = 5.0                   # light saturates toward this where a fold stacks every thread in one spot
 
-# red, white, blue, steel: each the strip's color and the color of its brightest folds
-HUES = np.array([[(1.0, .035, .055), (1.0, .62, .50)], [(.80, .78, .74), (1.0, .98, .94)],
-                 [(.10, .34, .95), (.72, .86, 1.0)], [(.30, .42, .52), (.86, .93, 1.0)]])
+# red, blue, steel: each the strip's color and the color of its brightest folds
+HUES = np.array([[(1.0, .035, .055), (1.0, .62, .50)], [(.10, .34, .95), (.72, .86, 1.0)],
+                 [(.30, .42, .52), (.86, .93, 1.0)]])
 HUE_HOLD, HUE_TRAVEL = 22.0, 16.0  # s a color stays, and s the next one takes to run along the strip
 DRAW_THREADS = 8                  # at most, and no more than there are cores
 HUE_STEPS = 48                    # colors between the two while it does
