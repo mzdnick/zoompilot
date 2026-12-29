@@ -135,6 +135,7 @@ void fill_panda_state(cereal::PandaState::Builder &ps, cereal::PandaState::Panda
   ps.setSoundOutputLevel(health.sound_output_level_pkt);
   ps.setControlsAllowedLateral(health.controls_allowed_sp_pkt & 1);
   ps.setControlsAllowedLongitudinal((health.controls_allowed_sp_pkt >> 1) & 1);
+  ps.setKeyOn((health.controls_allowed_sp_pkt >> 2) & 1);
 }
 
 void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const can_health_t &can_health) {

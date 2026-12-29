@@ -16,7 +16,8 @@ application reports the expected image again; while it is set, selfdrived refuse
 
 Gates, checked before every action and again before the erase is confirmed:
 - offroad (deviceState.started false) and controls stopped (no card, controlsd or selfdrived in managerState);
-- ignition on (pandaStates[0] ignitionLine or ignitionCan, which pandad reports raw, also in Force Offroad);
+- ignition on (pandaStates[0].keyOn, which pandad reports raw, also in Force Offroad): the key alone, since
+  ignitionLine and ignitionCan wait for the engine and an erase needs it off;
 - the car battery (pandaStates[0].voltage, minimum over the last 10 s) above the action's threshold (session.py);
 - the engine (ENGINE_DATA 0x202 on bus 0, listen only): off for an erase; running, or a charger, for a backup;
 - a Mazda (CarParamsPersistent);
@@ -467,7 +468,7 @@ class Daemon:
     if not len(ps):
       return None
     p = ps[0]
-    return {"ignition": bool(p.ignitionLine or p.ignitionCan), "safety": p.safetyModel, "param": p.safetyParam,
+    return {"ignition": bool(p.keyOn), "safety": p.safetyModel, "param": p.safetyParam,
             "voltage": p.voltage, "power_save": bool(getattr(p, "powerSaveEnabled", True)),
             "rx0": getattr(getattr(p, "canState0", None), "totalRxCnt", None)}
 

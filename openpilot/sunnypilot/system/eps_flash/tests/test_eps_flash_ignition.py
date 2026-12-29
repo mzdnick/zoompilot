@@ -27,8 +27,10 @@ class PandaSM(FakeSM):
     self.safety.init_tests()
 
   def frames(self, byte_0: int, n: int) -> None:
+    raw = int(self.rpm / 0.25)
     for _ in range(n):
       self.safety.ignition_can_hook(libsafety_py.make_CANPacket(0x9E, 0, bytes([byte_0]) + bytes(7)))
+      self.safety.ignition_can_hook(libsafety_py.make_CANPacket(0x202, 0, bytes([raw >> 8, raw & 0xFF]) + bytes(6)))
     self.can = bool(self.safety.get_ignition_can())
 
   def quiet(self) -> None:
@@ -37,7 +39,8 @@ class PandaSM(FakeSM):
   def __getitem__(self, k):
     if k != "pandaStates":
       return super().__getitem__(k)
-    return [SimpleNamespace(ignitionLine=self.line and not self.safety.get_ignition_can_off(), ignitionCan=self.can,
+    line, waits = self.line and not self.safety.get_ignition_can_off(), self.safety.get_ignition_engine_off()
+    return [SimpleNamespace(ignitionLine=line and not waits, ignitionCan=self.can and not waits, keyOn=line or self.can,
                             safetyModel=OK_PANDA["safety"], safetyParam=OK_PANDA["param"], voltage=OK_PANDA["voltage"])]
 
 
@@ -57,6 +60,8 @@ def test_on_with_the_engine_never_started_may_erase(car):
   car.update()
   rest(car)
   assert car.panda()["ignition"] and car.engine() is False
+  ps = car.sm["pandaStates"][0]
+  assert not ps.ignitionLine and not ps.ignitionCan       # and the comma stays offroad for it
   assert car.gates(S.VOLTAGE_ERASE_MV, keyed=True) == []
 
 

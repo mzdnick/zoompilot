@@ -882,7 +882,7 @@ class FakeSM:
               SimpleNamespace(address=0x202, src=2, dat=bytes([other >> 8, other & 0xFF]) + bytes(6))]
     if k == "pandaStates":
       p = self.p
-      return [SimpleNamespace(ignitionLine=p["ignition"], ignitionCan=False, safetyModel=p["safety"],
+      return [SimpleNamespace(keyOn=p["ignition"], safetyModel=p["safety"],
                               safetyParam=p["param"], voltage=p["voltage"])]
     return SimpleNamespace(processes=[SimpleNamespace(name=n, running=True) for n in self.running])
 
