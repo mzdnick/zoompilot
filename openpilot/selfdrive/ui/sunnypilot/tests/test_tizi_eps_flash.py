@@ -346,3 +346,69 @@ def test_going_offroad_leaves_an_open_page_alone(gui, params, monkeypatch, holds
     monkeypatch.setattr(main.ui_state, "started", started)
     main.MainLayout._handle_onroad_transition(SimpleNamespace(_prev_onroad=not started, _set_mode_for_state=lambda went=went: went.append(1)))
     assert bool(went) == (started or not holds), "going onroad always shows the road"
+
+
+@pytest.fixture
+def main_layout(gui, params, monkeypatch):
+  """The whole big UI, parked with the engine running."""
+  from openpilot.common.version import terms_version, terms_version_sp, sunnylink_consent_version, training_version, training_version_sp
+  from openpilot.selfdrive.ui.layouts.main import MainLayout
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  for key, value in (("HasAcceptedTerms", terms_version), ("HasAcceptedTermsSP", terms_version_sp),
+                     ("CompletedTrainingVersion", training_version), ("CompletedTrainingVersionSP", training_version_sp),
+                     ("CompletedSunnylinkConsentVersion", sunnylink_consent_version)):
+    params.put(key, value, block=True)
+  under, gui._nav_stack[:] = list(gui._nav_stack), []
+  main = MainLayout()
+  monkeypatch.setattr(ui_state, "ignition", True)
+  monkeypatch.setattr(ui_state, "started", True)
+  main._handle_onroad_transition()
+  yield main
+  main._settings_layout.hide_event()
+  for tick in [t for t in gui._nav_stack_ticks if getattr(t, "__self__", None) is main]:
+    gui.remove_nav_stack_tick(tick)
+  gui._nav_stack[:] = under
+
+
+@pytest.mark.parametrize("how,stays", [("back", True), ("drive", False), ("closed", False), ("engine started later", False), ("late", False),
+                                       ("always offroad", False)])
+def test_back_from_the_page_stays_in_developer(main_layout, params, monkeypatch, how, stays):
+  # the page holds a running car offroad, so leaving it is a start; that is not the driver asking for the road
+  from openpilot.selfdrive.ui.layouts.main import MainState
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
+  from openpilot.selfdrive.ui.sunnypilot import eps_flash_page
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings import developer
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  monkeypatch.setattr(developer, "page_allowed", lambda: True)
+  main, settings = main_layout, main_layout._settings_layout
+  assert main._current_mode == MainState.ONROAD
+  main.open_settings(PanelType.DEVELOPER)
+  dev = settings._panels[PanelType.DEVELOPER].instance
+  dev._open_eps_flash()
+  _beat(params)
+  monkeypatch.setattr(ui_state, "started", False)
+  main._handle_onroad_transition()
+  assert main._current_mode == MainState.SETTINGS and dev._eps_flash is not None
+
+  if how == "drive":
+    dev._eps_flash._ctl._status_source = lambda: {**STATES["stock_backed_up"], "t": time.monotonic(), "drive": True}
+    dev._eps_flash._ctl.last = -1e9
+    dev._eps_flash.refresh()
+  elif how == "closed":
+    settings._close_callback()                  # the X of settings, not the page's Back
+  else:
+    if how == "engine started later":
+      monkeypatch.setattr(ui_state, "ignition", False)
+    monkeypatch.setattr(ui_state, "always_offroad", how == "always offroad")    # turned off right after
+    dev._eps_flash._back._click_callback()
+  assert dev._eps_flash is None
+  if how == "late":
+    monkeypatch.setattr(eps_flash_page, "_left_at", time.monotonic() - eps_flash_page.WENT_BACK_S - 1)
+  monkeypatch.setattr(ui_state, "ignition", True)
+  monkeypatch.setattr(ui_state, "started", True)
+  main._handle_onroad_transition()
+  assert main._current_mode == (MainState.SETTINGS if stays else MainState.ONROAD)
+  if stays:
+    assert settings._current_panel == PanelType.DEVELOPER
+    main._set_mode_for_state()                  # settings closed, or nobody touched the screen: the road
+    assert main._current_mode == MainState.ONROAD

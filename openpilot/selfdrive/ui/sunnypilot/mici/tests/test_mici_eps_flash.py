@@ -378,3 +378,46 @@ def test_the_owners_screen_reads_as_sentences(gui, params):
   assert view.card(due) == ("EPS not ready", "Press START twice, no brake.")
   back = {**refused, "car": {**refused["car"], "rested": True}}
   assert view.card(back) == ("EPS not ready", "Ready now: try again.")
+
+
+@pytest.mark.parametrize("how,stays", [("back", True), ("drive", False), ("engine started later", False), ("from home", False),
+                                       ("always offroad", False)])
+def test_back_from_the_page_stays_in_settings(gui, params, monkeypatch, how, stays):
+  # the page holds a running car offroad, so leaving it is a start; that is not the driver asking for the road
+  from types import SimpleNamespace
+  from openpilot.selfdrive.ui.mici.layouts import main
+  from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton
+  from openpilot.system.ui.widgets.scroller import NavScroller
+  ui_state, went = main.ui_state, []
+  home, settings = GreyBigButton("", ""), NavScroller()
+  carState = SimpleNamespace(standstill=True)
+  monkeypatch.setattr(ui_state, "sm", {"carState": carState})
+  monkeypatch.setattr(ui_state, "ignition", True)
+  monkeypatch.setattr(ui_state, "started", False)
+  monkeypatch.setattr(gui, "_nav_stack", [home] if how == "from home" else [home, settings])
+  monkeypatch.setattr(gui, "pop_widgets_to", lambda *_, **__: went.append(1))
+  now = [100.0]
+  monkeypatch.setattr(main.rl, "get_time", lambda: now[0])
+  me = SimpleNamespace(_prev_ignition=True, _prev_onroad=False, _prev_standstill=True, _onroad_time_delay=None, _onboarding_window=None,
+                       _settings_layout=settings, _home_layout=home, _onroad_layout=None, _scroll_to=lambda _: None)
+
+  layout = page(STATES["stock_backed_up"])
+  gui.push_widget(layout)
+  assert layout._ctl.holding
+  layout._ctl.closing = how == "drive"
+  monkeypatch.setattr(ui_state, "ignition", how != "engine started later")
+  monkeypatch.setattr(ui_state, "always_offroad", how == "always offroad")      # turned off right after
+  gui.pop_widget()
+  layout._ctl.tick()
+  assert not layout._ctl.holding
+
+  monkeypatch.setattr(ui_state, "ignition", True)
+  monkeypatch.setattr(ui_state, "started", True)
+  for _ in range(2):
+    main.MiciMainLayout._handle_transitions(me)
+    now[0] += main.ONROAD_DELAY + 1
+  assert bool(went) != stays
+  if stays:
+    carState.standstill = False                 # driving off still shows the road
+    main.MiciMainLayout._handle_transitions(me)
+    assert went

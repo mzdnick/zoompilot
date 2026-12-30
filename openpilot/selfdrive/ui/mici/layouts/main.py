@@ -11,6 +11,7 @@ from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import went_back
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.layouts.settings import SettingsLayoutSP as SettingsLayout
@@ -112,7 +113,9 @@ class MiciMainLayout(Scroller):
       # onroad: after delay, pop nav stack and scroll to onroad
       # offroad: immediately scroll to home, but don't pop nav stack (can stay in settings)
       if ui_state.started:
-        self._onroad_time_delay = rl.get_time()
+        # zoompilot: back from the EPS page starts the device again: stay in settings until the car moves
+        if not (went_back() and gui_app.widget_in_stack(self._settings_layout)):
+          self._onroad_time_delay = rl.get_time()
       else:
         self._onroad_time_delay = None
         self._scroll_to(self._home_layout)

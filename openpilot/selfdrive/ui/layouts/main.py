@@ -18,6 +18,7 @@ if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.layouts.settings.settings import SettingsLayoutSP as SettingsLayout
   from openpilot.selfdrive.ui.sunnypilot.layouts.home import HomeLayoutSP as HomeLayout
 
+from openpilot.selfdrive.ui.sunnypilot.eps_flash_page import went_back
 from openpilot.sunnypilot.system.eps_flash.page import offroad_page_holds
 
 
@@ -115,8 +116,13 @@ class MainLayout(Widget):
     if ui_state.started != self._prev_onroad:
       self._prev_onroad = ui_state.started
 
-      # zoompilot: the EPS page takes a parked car offroad itself; going home would close it
-      if ui_state.started or not offroad_page_holds(ui_state.params, time.monotonic()):
+      # zoompilot: the EPS page takes a parked car offroad itself; going home would close it. Back from it starts
+      # the device again: stay in settings
+      if ui_state.started:
+        stay = went_back() and self._current_mode == MainState.SETTINGS
+      else:
+        stay = offroad_page_holds(ui_state.params, time.monotonic())
+      if not stay:
         self._set_mode_for_state()
 
   def _set_mode_for_state(self):

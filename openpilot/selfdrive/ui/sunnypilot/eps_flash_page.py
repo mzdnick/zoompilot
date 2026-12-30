@@ -12,6 +12,9 @@ The hold: while the page is open it writes a heartbeat (EpsFlashPage, the page's
 honours while fresh, and keeps the screen from timing out back to home. It runs on a nav stack tick, which the app
 calls every frame whatever is drawn, so a dialog over the page (a confirmation, the log) keeps it. Each page says
 when it is open (in_view); the tick ends the hold as soon as that stops.
+
+With the ignition on, the end of the hold is what takes the device onroad again. The main layouts show the road at every
+start, but here the driver only went back a page: they leave settings open for this one (went_back).
 """
 import itertools
 import time
@@ -21,7 +24,7 @@ from types import ModuleType
 from opendbc.car.structs import car
 from openpilot.selfdrive.ui.ui_state import device, ui_state
 from openpilot.sunnypilot.system.eps_flash import view
-from openpilot.sunnypilot.system.eps_flash.page import stamp
+from openpilot.sunnypilot.system.eps_flash.page import FRESH_S, stamp
 from openpilot.system.ui.lib.application import gui_app
 
 COMMAND, STATUS = "EpsFlashCommand", "EpsFlashStatus"
@@ -29,6 +32,8 @@ PAGE = "EpsFlashPage"
 HEARTBEAT_S = 0.5
 SCREEN_TIMEOUT_S = 30 * 60     # no kick back to home while the page is open; restarted while a job runs
 REFRESH_S = 0.5
+# hardwared goes onroad within this of a page's end: at once, or once a heartbeat written late has gone stale
+WENT_BACK_S = FRESH_S + 5.0
 _ids = itertools.count(int(time.monotonic() * 1000))
 
 
@@ -46,6 +51,14 @@ def page_allowed() -> bool:
     return True
   cs = ui_state.sm["carState"]
   return bool(cs.standstill) and cs.gearShifter == car.CarState.GearShifter.park
+
+
+_left_at: float | None = None       # when the last page ended its hold, where that alone kept the device offroad
+
+
+def went_back() -> bool:
+  """Asked at a start: it comes from leaving a page, not from the car being switched on or leaving park."""
+  return _left_at is not None and time.monotonic() - _left_at < WENT_BACK_S
 
 
 class PageController:
@@ -76,7 +89,9 @@ class PageController:
     self.hold(True)
 
   def hold(self, on: bool):
+    global _left_at
     if on and not self.holding:
+      _left_at = None
       self.holding = True
       self.closing = False
       device.set_override_interactive_timeout(self.SCREEN_TIMEOUT_S)
@@ -84,6 +99,9 @@ class PageController:
       self.tick()
     elif not on and self.holding:
       self.holding = False
+      # not in Always Offroad: leaving that is a start of its own
+      alone = ui_state.ignition and not ui_state.always_offroad and not self.closing
+      _left_at = time.monotonic() if alone else None
       device.set_override_interactive_timeout(None)
       gui_app.remove_nav_stack_tick(self.tick)
       ui_state.params.remove(self.PAGE)
