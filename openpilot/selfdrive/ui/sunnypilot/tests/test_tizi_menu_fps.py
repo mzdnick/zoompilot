@@ -243,3 +243,14 @@ def test_sidebar_icons_load_with_the_ui(gui, params, monkeypatch):
   settings.render(rl.Rectangle(0, 0, gui.width, gui.height))
   rl.end_drawing()
   assert not icons.intersection(loads)
+
+
+@pytest.mark.parametrize("panel", ["TOGGLES", "DEVELOPER"])
+def test_opening_a_page_leaves_the_params_pass_to_its_thread(gui, layout, monkeypatch, panel):
+  from openpilot.selfdrive.ui.layouts.settings.settings import PanelType
+  from openpilot.selfdrive.ui.ui_state import ui_state
+  layout.open_settings(PanelType.DEVICE)
+  passes = []
+  monkeypatch.setattr(ui_state, "update_params", lambda: passes.append(1))
+  layout.open_settings(PanelType[panel])
+  assert not passes
