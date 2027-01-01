@@ -41,6 +41,11 @@ class GuiApplicationExt:
   _scale: float
   _scaled_width: int
   _target_fps: int
+  _nav_stack: list
+  _show_fps: bool
+  _show_touches: bool
+  _grid_size: int
+  _dim_color: rl.Color
 
   def __init__(self):
     self._show_mouse_coords = SHOW_MOUSE_COORDS
@@ -130,6 +135,11 @@ class GuiApplicationExt:
 
   def paste_background(self, name: str) -> None:
     self._same_picture.paste(name)
+
+  def part_done(self) -> None:
+    """To call when what was drawn so far is a part of the screen that nothing else draws on: see SamePicture."""
+    over = self._show_fps or self._show_touches or self._show_mouse_coords or self._grid_size or self._dim_color.a
+    self._same_picture.part_done(alone=len(self._nav_stack) == 1 and not over)
 
   def _screen_off_wait(self, seconds: float) -> None:
     """until the next look at whether the screen is to come on. a touch turns it on at once, if it was the menus that went dark"""
