@@ -402,7 +402,7 @@ def test_a_touch_ends_the_wait_of_an_idle_menu(gui, layout, monkeypatch):
   layout._last_touch = now[0] - main.MENU_IDLE - 1
   layout._update_fps()
   assert gui.target_fps == CAMERA_FPS and raylib_waits_for[-1] == 0
-  assert 0.03 < wait() < 1 / CAMERA_FPS - 0.008
+  assert wait() == pytest.approx(1 / CAMERA_FPS - 0.008), "not sooner: the screensaver runs at stock's rate too"
   layout._set_current_layout(MainState.ONROAD)
   assert raylib_waits_for[-1] == CAMERA_FPS  # the driving view keeps raylib's wait
   assert wait() == 0
