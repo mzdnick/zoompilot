@@ -74,18 +74,22 @@ class MainLayout(Widget):
     # the cameras run at 20 Hz: a camera view gains nothing from more frames, and takes the most time to draw
     top = gui_app.get_active_widget()
     camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
-    # and a menu nobody touches stands still: more frames only draw the same picture again
+    # and a menu nobody touches mostly stands still: more frames only draw the same picture again
     if gui_app.mouse_events:
       self._last_touch = time.monotonic()
     idle = time.monotonic() - self._last_touch > MENU_IDLE
-    gui_app.set_target_fps(self._camera_fps if camera or idle else MENU_FPS)
+    fps = self._camera_fps if camera or idle else MENU_FPS
+    if idle and not camera and not ui_state.started and top is not ui_state.screensaver:
+      fps = gui_app.idle_fps(self._camera_fps)
+    gui_app.set_target_fps(fps, wake_on_touch=not camera and idle)
+    gui_app.skip_same_picture(not camera)
 
   def _render(self, _):
     self._handle_onroad_transition()
     # zoompilot: settings paint the whole screen themselves; clearing it first is a third of their drawing.
     # decided here, as the transition above can change the layout
     if not self._layouts[self._current_mode].paints_background:
-      rl.clear_background(rl.BLACK)
+      gui_app.clear_screen()
     self._render_main_content()
 
   def _setup_callbacks(self):
