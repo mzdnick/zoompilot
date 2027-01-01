@@ -36,7 +36,6 @@ from openpilot.system.ui.widgets.scroller_tici import Scroller
 
 OP.PANEL_COLOR = rl.Color(10, 10, 10, 255)
 ICON_SIZE = 70
-PANEL_FRAME = 40  # the black around the panel, past its rounded corners
 
 PanelType = IntEnum(
   "PanelType",
@@ -100,8 +99,6 @@ class NavButton(Widget):
 
 
 class SettingsLayoutSP(OP.SettingsLayout):
-  paints_background = True
-
   def __init__(self):
     OP.SettingsLayout.__init__(self)
     self._nav_items: list[Widget] = []
@@ -140,11 +137,6 @@ class SettingsLayoutSP(OP.SettingsLayout):
       self._panels[PanelType.SUNNYLINK].instance.open_page("firehose")
       return
     super().set_current_panel(panel_type)
-
-  def _draw_current_panel(self, rect: rl.Rectangle):
-    # only the edges, as the panel covers the rest (MainLayout does not clear the screen for settings)
-    rl.draw_rectangle_lines_ex(rect, PANEL_FRAME, rl.BLACK)
-    super()._draw_current_panel(rect)
 
   def _draw_sidebar(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, OP.SIDEBAR_COLOR)
