@@ -31,8 +31,6 @@ STILL_AFTER = 0.25  # s without a change that an idle menu counts as still
 MOVING_FOR = 3.0  # s that an untouched menu moves at MENU_FPS. what goes on for longer, as a long value scrolling, is at stock's rate
 RESTED_AFTER = 3.0  # s without a change before it may move at MENU_FPS again, longer than a long value rests between its rounds
 
-VBLANK_MARGIN = 0.25 / PANEL_FPS  # s. a frame that starts this early still makes the vblank it is for
-
 
 class GuiApplicationExt:
   _mouse: "MouseState"
@@ -158,7 +156,7 @@ class GuiApplicationExt:
       period, now = 1 / self._target_fps, time.monotonic()
       self._mouse.touched.wait(period - (now - self._vblank) % period)
     elif COMMA_HARDWARE and self._wake_on_touch:
-      self._mouse.touched.wait(max(0.0, self._frame_start + 1 / self._target_fps - VBLANK_MARGIN - time.monotonic()))
+      self._mouse.touched.wait(max(0.0, self._frame_start + 1 / self._target_fps - time.monotonic()))
     self._mouse.touched.clear()  # before the events are read: one that comes after is not lost
     self._frame_start = time.monotonic() if self._should_render else 0.0  # the first picture once the screen is on is not waited for
 
