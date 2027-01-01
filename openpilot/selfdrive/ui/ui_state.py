@@ -415,6 +415,7 @@ class Device(DeviceSP):
       self._brightness_target = int(brightness)
       self._brightness_event.set()
       self._last_brightness = int(brightness)
+      gui_app.moving()  # zoompilot: fade at the full rate
 
   def _update_wakefulness(self):
     # Handle interactive timeout
