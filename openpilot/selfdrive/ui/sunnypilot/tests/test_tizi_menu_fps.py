@@ -133,7 +133,7 @@ def test_an_idle_menu_keeps_the_stock_rate_until_something_moves(gui, layout, mo
 
   for _ in range(40):  # settles
     frame(0.016)
-  assert [frame(1 / CAMERA_FPS) for _ in range(40)] == [CAMERA_FPS] * 40, "also over the redraw once a second"
+  assert [frame(1 / CAMERA_FPS) for _ in range(70)] == [CAMERA_FPS] * 70, "also over the redraw once a second"
 
   label[0] = "two"
   frame(1 / CAMERA_FPS)
@@ -144,10 +144,10 @@ def test_an_idle_menu_keeps_the_stock_rate_until_something_moves(gui, layout, mo
   now[0] += 0.001
   layout._update_fps()
   assert gui.target_fps == MENU_FPS
-  frame(application.STILL_AFTER)
+  frame(application.RESTED_AFTER)
   assert frame(1 / CAMERA_FPS) == CAMERA_FPS
 
-  # what never stops moving, as a long value scrolling, goes on at stock's rate. after a rest it is at the full one again
+  # what never stops moving, as a long value scrolling, goes on at stock's rate, also after the 2 s it rests in every round
   rates = []
   for i in range(300):
     label[0] = f"step {i}"
@@ -155,11 +155,12 @@ def test_an_idle_menu_keeps_the_stock_rate_until_something_moves(gui, layout, mo
   full = int(application.MOVING_FOR * 50)
   assert rates[1:full] == [MENU_FPS] * (full - 1)
   assert rates[-60:] == [CAMERA_FPS] * 60
-  frame(application.STILL_AFTER)
-  assert frame(1 / CAMERA_FPS) == CAMERA_FPS
-  label[0] = "moved again"
-  frame(1 / CAMERA_FPS)
-  assert frame(0.001) == MENU_FPS
+  for rest, rate in ((2.1, CAMERA_FPS), (application.RESTED_AFTER, MENU_FPS)):
+    for _ in range(int(rest * CAMERA_FPS) + 1):
+      assert frame(1 / CAMERA_FPS) == CAMERA_FPS
+    label[0] = f"moved after {rest}"
+    frame(1 / CAMERA_FPS)
+    assert frame(0.001) == rate
   frame(application.STILL_AFTER)
 
   # no more than stock: with settings open on the road, for the screensaver, and where nobody can tell if something moved

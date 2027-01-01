@@ -29,6 +29,7 @@ MENU_IDLE = 3.0  # s after the last touch that the menus keep MENU_FPS, longer t
 
 STILL_AFTER = 0.25  # s without a change that an idle menu counts as still
 MOVING_FOR = 3.0  # s that an untouched menu moves at MENU_FPS. what goes on for longer, as a long value scrolling, is at stock's rate
+RESTED_AFTER = 3.0  # s without a change before it may move at MENU_FPS again, longer than a long value rests between its rounds
 
 VBLANK_MARGIN = 0.25 / PANEL_FPS  # s. a frame that starts this early still makes the vblank it is for
 
@@ -54,7 +55,7 @@ class GuiApplicationExt:
     self._skip_same = False
     self._skipped = False
     self._vblank = 0.0
-    self._still_t = 0.0
+    self._rested_t = 0.0
 
   @staticmethod
   def sunnypilot_ui() -> bool:
@@ -98,10 +99,10 @@ class GuiApplicationExt:
     if self._same_picture.unknown:  # the fps counter is on, say
       return stock
     now = time.monotonic()
-    if now - self._same_picture.changed_t >= STILL_AFTER:
-      self._still_t = now
-      return stock
-    return MENU_FPS if now - self._still_t < MOVING_FOR else stock
+    still_for = now - self._same_picture.changed_t
+    if still_for >= RESTED_AFTER:
+      self._rested_t = now
+    return MENU_FPS if still_for < STILL_AFTER and now - self._rested_t < MOVING_FOR else stock
 
   def moving(self) -> None:
     """Something that isn't drawn, as the backlight, is changing with the frames."""
