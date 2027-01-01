@@ -64,6 +64,12 @@ class GuiApplicationExt:
       # at the panel's rate the vblank paces the frames: a timer beside it drifts and drops some
       rl.set_target_fps(0 if COMMA_HARDWARE and fps >= PANEL_FPS else fps)
 
+  def warm_font(self, font: rl.Font) -> None:
+    """Draw with a font before the first frame. Its first use takes 50 ms on a comma 3X: raylib goes through its whole
+    picture of every character, and again for small sizes."""
+    for size in (92, 50):
+      rl.draw_text_ex(font, "0", rl.Vector2(0, 0), size, 0, rl.WHITE)
+
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""
     cache_key = f"grayscale:{asset_path}_{width}_{height}"
