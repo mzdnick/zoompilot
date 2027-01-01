@@ -61,6 +61,8 @@ class SamePicture:
     self._noted: list[tuple[Callable, tuple, tuple]] = []  # not made yet
     self._noting = False
     self._known = False  # the calls so far tell the whole picture
+    self.changed_t = 0.0  # when a frame last showed something new
+    self.unknown = True  # whether that could not be told of the last one
 
   def set_enabled(self, enabled: bool) -> None:
     """Between frames. While off, raylib's own functions are back in place, at no cost to who calls them."""
@@ -96,7 +98,11 @@ class SamePicture:
       self._noting = False
       return True
     self._draw_noted()
-    self._last, self._last_t = (self._calls if self._known else None), time.monotonic()
+    now = time.monotonic()
+    if self._calls != self._last:
+      self.changed_t = now
+    self.unknown = not self._known
+    self._last, self._last_t = (self._calls if self._known else None), now
     return False
 
   def keep(self, name: str, left: float, draw: Callable[[], None]) -> None:

@@ -27,11 +27,16 @@ PANEL_FPS = 60  # the panels' refresh rate
 MENU_FPS = int(os.getenv("UI_MENU_FPS", os.getenv("FPS", str(PANEL_FPS))))
 MENU_IDLE = 3.0  # s after the last touch that the menus keep MENU_FPS, longer than a flicked list coasts
 
+STILL_FPS = 5  # for an idle menu on which nothing moves: how often it looks for something to draw. a touch is drawn at once
+STILL_AFTER = 0.25  # s without a change
+MOVING_FOR = 3.0  # s that an untouched menu moves at MENU_FPS. what goes on for longer, as a long value scrolling, is at stock's rate
+
 VBLANK_MARGIN = 0.25 / PANEL_FPS  # s. a frame that starts this early still makes the vblank it is for
 
 
 class GuiApplicationExt:
   _mouse: "MouseState"
+  _mouse_events: list
   _width: int
   _scale: float
   _scaled_width: int
@@ -45,6 +50,7 @@ class GuiApplicationExt:
     self._skip_same = False
     self._skipped = False
     self._vblank = 0.0
+    self._still_t = 0.0
 
   @staticmethod
   def sunnypilot_ui() -> bool:
@@ -82,6 +88,21 @@ class GuiApplicationExt:
       # at the panel's rate the vblank paces the frames: a timer beside it drifts and drops some
       rl.set_target_fps(0 if COMMA_HARDWARE and (wake_on_touch or fps >= PANEL_FPS) else fps)
 
+  def idle_fps(self, stock: int) -> int:
+    """The rate for a menu that nobody touches: low while it stands still, and full from the frame after one that differs.
+    Not for ever: what never stops moving would take more power than stock for as long as the screen is on."""
+    if self._same_picture.unknown:  # the fps counter is on, say
+      return stock
+    now = time.monotonic()
+    if now - self._same_picture.changed_t >= STILL_AFTER:
+      self._still_t = now
+      return min(stock, STILL_FPS)
+    return MENU_FPS if now - self._still_t < MOVING_FOR else stock
+
+  def moving(self) -> None:
+    """Something that isn't drawn, as the backlight, is changing with the frames."""
+    self._same_picture.changed_t = time.monotonic()
+
   def skip_same_picture(self, skip: bool) -> None:
     """Whether frames that show the same as the last one are left out, from the next frame on."""
     self._skip_same = skip
@@ -110,6 +131,13 @@ class GuiApplicationExt:
   def paste_background(self, name: str) -> None:
     self._same_picture.paste(name)
 
+  def _screen_off_wait(self, seconds: float) -> None:
+    """until the next look at whether the screen is to come on. a touch turns it on at once, if it was the menus that went dark"""
+    if not self._skip_same:
+      time.sleep(seconds)
+    elif not self._mouse_events:  # what they do is only seen to after this
+      self._mouse.touched.wait(seconds)
+
   def _wait_for_touch(self) -> None:
     """The wait for the next frame, where the panel's vblank doesn't make it: after one that was left out, and in an idle
     menu, in place of raylib's wait, which nothing can cut short."""
@@ -122,7 +150,7 @@ class GuiApplicationExt:
     elif COMMA_HARDWARE and self._wake_on_touch:
       self._mouse.touched.wait(max(0.0, self._frame_start + 1 / self._target_fps - VBLANK_MARGIN - time.monotonic()))
     self._mouse.touched.clear()  # before the events are read: one that comes after is not lost
-    self._frame_start = time.monotonic()
+    self._frame_start = time.monotonic() if self._should_render else 0.0  # the first picture once the screen is on is not waited for
 
   def _begin_frame(self) -> None:
     self._same_picture.set_enabled(self._skip_same)
@@ -134,6 +162,8 @@ class GuiApplicationExt:
     if not self._skipped:
       rl.end_drawing()
       self._vblank = time.monotonic()
+    if self._target_fps == STILL_FPS and self._same_picture.changed_t > self._frame_start:
+      self.set_target_fps(MENU_FPS, wake_on_touch=True)  # now, not after the long wait for the next frame
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""

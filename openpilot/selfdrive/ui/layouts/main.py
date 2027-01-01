@@ -74,11 +74,14 @@ class MainLayout(Widget):
     # the cameras run at 20 Hz: a camera view gains nothing from more frames, and takes the most time to draw
     top = gui_app.get_active_widget()
     camera = isinstance(top, CameraView) or (top is self and self._current_mode == MainState.ONROAD)
-    # and a menu nobody touches stands still: more frames only draw the same picture again
+    # and a menu nobody touches mostly stands still: more frames only draw the same picture again
     if gui_app.mouse_events:
       self._last_touch = time.monotonic()
     idle = time.monotonic() - self._last_touch > MENU_IDLE
-    gui_app.set_target_fps(self._camera_fps if camera or idle else MENU_FPS, wake_on_touch=not camera and idle)
+    fps = self._camera_fps if camera or idle else MENU_FPS
+    if idle and not camera and not ui_state.started and top is not ui_state.screensaver:
+      fps = gui_app.idle_fps(self._camera_fps)
+    gui_app.set_target_fps(fps, wake_on_touch=not camera and idle)
     gui_app.skip_same_picture(not camera)
 
   def _render(self, _):

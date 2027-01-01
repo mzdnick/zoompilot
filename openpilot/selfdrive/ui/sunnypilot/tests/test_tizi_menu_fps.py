@@ -43,6 +43,7 @@ def layout(gui, params):
                      ("CompletedSunnylinkConsentVersion", sunnylink_consent_version)):
     params.put(key, value, block=True)
   gui.set_target_fps(CAMERA_FPS)  # as init_window leaves it on tizi
+  gui._same_picture.unknown = True  # as before the first frame
   main = MainLayout()
   yield main
   gui.remove_nav_stack_tick(main._update_fps)
@@ -104,6 +105,90 @@ def test_an_untouched_menu_drops_to_the_stock_rate(gui, layout, monkeypatch):
   assert rate_after(0, touched=True) == CAMERA_FPS  # a touch does not speed up the driving view
 
 
+def test_an_idle_menu_looks_less_often_until_something_moves(gui, layout, monkeypatch):
+  from openpilot.selfdrive.ui.layouts.main import MENU_IDLE
+  from openpilot.selfdrive.ui.ui_state import device, ui_state
+  from openpilot.system.ui.sunnypilot.lib import application
+  monkeypatch.setattr(application, "COMMA_HARDWARE", True)
+  monkeypatch.setattr(rl, "set_target_fps", lambda fps: None)
+  now, label = [1000.], ["one"]
+  monkeypatch.setattr(application.time, "monotonic", lambda: now[0])
+  waits = []
+  monkeypatch.setattr(gui._mouse.touched, "wait", waits.append)
+  monkeypatch.setattr(layout, "_last_touch", now[0] - MENU_IDLE - 1)
+  monkeypatch.setattr(device, "update", lambda: None)
+
+  def frame(seconds):
+    """One more frame after that time, as render() goes about it. The rate it leaves."""
+    waits.clear()
+    now[0] += seconds
+    gui._wait_for_touch()
+    gui._begin_frame()
+    layout._update_fps()
+    rl.clear_background(rl.BLACK)
+    rl.draw_text_ex(gui.font(), label[0], rl.Vector2(100, 100), 60, 0, rl.WHITE)
+    now[0] += 0.002
+    gui._end_frame()
+    return gui.target_fps
+
+  for _ in range(40):  # settles
+    frame(0.016)
+  assert [frame(0.2) for _ in range(12)] == [application.STILL_FPS] * 12, "also over the redraw once a second"
+  assert 0.1 < sum(waits) <= 1 / application.STILL_FPS
+
+  label[0] = "two"
+  assert frame(0.2) == MENU_FPS
+  frame(0.001)
+  assert sum(waits) <= 1 / MENU_FPS, "the next step is not a long wait away"
+  assert frame(application.STILL_AFTER) == application.STILL_FPS
+
+  gui.moving()  # the backlight, which is not drawn
+  now[0] += 0.001
+  layout._update_fps()
+  assert gui.target_fps == MENU_FPS
+  frame(application.STILL_AFTER)
+  assert frame(0.2) == application.STILL_FPS
+
+  # what never stops moving, as a long value scrolling, goes on at stock's rate. after a rest it is at the full one again
+  rates = []
+  for i in range(300):
+    label[0] = f"step {i}"
+    rates.append(frame(1 / 60))
+  full = int(application.MOVING_FOR * 50)
+  assert rates[:full] == [MENU_FPS] * full
+  assert rates[-60:] == [CAMERA_FPS] * 60
+  frame(application.STILL_AFTER)
+  assert frame(0.2) == application.STILL_FPS
+  label[0] = "moved again"
+  assert frame(0.2) == MENU_FPS
+  frame(application.STILL_AFTER)
+
+  # no more than stock: with settings open on the road, for the screensaver, and where nobody can tell if something moved
+  label[0] = "three"
+  monkeypatch.setattr(ui_state, "started", True)
+  assert frame(0.016) == CAMERA_FPS
+  monkeypatch.setattr(ui_state, "started", False)
+  monkeypatch.setattr(gui, "get_active_widget", lambda: ui_state.screensaver)
+  label[0] = "four"
+  assert frame(0.016) == CAMERA_FPS
+  monkeypatch.undo()
+
+
+def test_the_backlight_fades_at_the_full_rate(gui, params, monkeypatch):
+  from openpilot.selfdrive.ui.ui_state import device
+  told = []
+  monkeypatch.setattr(gui, "moving", lambda: told.append(1))
+  device._brightness_filter.x = 0.
+  for _ in range(20):
+    device._update_brightness()
+  assert told
+  device._brightness_filter.x = device._offroad_brightness
+  device._update_brightness()
+  told.clear()
+  device._update_brightness()
+  assert not told
+
+
 def test_a_flicked_list_stops_before_the_rate_drops(gui, layout):
   from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
   panel = GuiScrollPanel()
@@ -160,6 +245,46 @@ def test_no_faster_than_stock_with_the_screen_off(gui, monkeypatch):
   monkeypatch.setattr(application.time, "sleep", naps.append)
   next(gui.render())
   assert naps == [pytest.approx(1 / 20)]
+
+
+def test_a_touch_turns_a_dark_screen_on_at_once(gui, monkeypatch):
+  from openpilot.system.ui.lib.application import MouseEvent, MousePos
+  touch = MouseEvent(MousePos(5, 5), 0, True, False, True, 0.)
+  gui.skip_same_picture(True)
+  gui.set_target_fps(5)
+  monkeypatch.setattr(gui, "_should_render", False)
+  monkeypatch.setattr(gui._mouse, "_handle_mouse_event", lambda: None)
+  gui._mouse.get_events()
+  waits = []
+
+  def wait(seconds):
+    waits.append(seconds)
+    gui._mouse._events.append(touch)  # comes in the middle of it, and ends it
+  monkeypatch.setattr(gui._mouse.touched, "wait", wait)
+  frames = gui.render()
+  next(frames)
+  assert waits == [pytest.approx(1 / 5)]
+  next(frames)
+  assert gui.mouse_events == [touch]
+  assert len(waits) == 1, "nothing more to wait for before it is seen to"
+
+
+
+def test_the_first_picture_after_a_dark_screen_does_not_wait(gui, monkeypatch):
+  from openpilot.system.ui.sunnypilot.lib import application
+  monkeypatch.setattr(application, "COMMA_HARDWARE", True)
+  monkeypatch.setattr(rl, "set_target_fps", lambda fps: None)
+  waits = []
+  monkeypatch.setattr(gui._mouse.touched, "wait", waits.append)
+  gui.set_target_fps(application.STILL_FPS, wake_on_touch=True)
+  monkeypatch.setattr(gui, "_should_render", False)
+  gui._wait_for_touch()
+  assert not waits
+  monkeypatch.setattr(gui, "_should_render", True)
+  gui._wait_for_touch()
+  assert waits == [0.0]
+  gui._wait_for_touch()  # as ever from the next one on
+  assert waits[1] > 0.1
 
 
 def _frame_over(gui, layout, color):
