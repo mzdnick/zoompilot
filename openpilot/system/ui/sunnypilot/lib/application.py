@@ -12,6 +12,7 @@ import numpy as np
 import raylib_nb as rl
 
 from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.system.ui.sunnypilot.lib.same_picture import SamePicture
 
 if TYPE_CHECKING:
   from openpilot.system.ui.lib.application import MouseState
@@ -38,7 +39,11 @@ class GuiApplicationExt:
   def __init__(self):
     self._show_mouse_coords = SHOW_MOUSE_COORDS
     self._wake_on_touch = False
-    self._last_frame_start = 0.0
+    self._frame_start = 0.0
+    self._same_picture = SamePicture()
+    self._skip_same = False
+    self._skipped = False
+    self._vblank = 0.0
 
   @staticmethod
   def sunnypilot_ui() -> bool:
@@ -76,18 +81,40 @@ class GuiApplicationExt:
       # at the panel's rate the vblank paces the frames: a timer beside it drifts and drops some
       rl.set_target_fps(0 if COMMA_HARDWARE and (wake_on_touch or fps >= PANEL_FPS) else fps)
 
-  def _wait_for_touch(self) -> None:
-    """in place of raylib's wait for the next frame, which nothing can cut short"""
-    if COMMA_HARDWARE and self._wake_on_touch and self._should_render:
-      self._mouse.touched.wait(max(0.0, self._last_frame_start + 1 / self._target_fps - VBLANK_MARGIN - time.monotonic()))
-    self._mouse.touched.clear()  # before the events are read: one that comes after is not lost
-    self._last_frame_start = time.monotonic()
+  def skip_same_picture(self, skip: bool) -> None:
+    """Whether frames that show the same as the last one are left out, from the next frame on."""
+    self._skip_same = skip
 
   def warm_font(self, font: rl.Font) -> None:
     """Draw with a font before the first frame. Its first use takes 50 ms on a comma 3X: raylib goes through its whole
     picture of every character, and again for small sizes."""
     for size in (92, 50):
       rl.draw_text_ex(font, "0", rl.Vector2(0, 0), size, 0, rl.WHITE)
+
+  def _wait_for_touch(self) -> None:
+    """The wait for the next frame, where the panel's vblank doesn't make it: after one that was left out, and in an idle
+    menu, in place of raylib's wait, which nothing can cut short."""
+    if not self._should_render:
+      self._same_picture.forget()
+    elif self._skipped and not OFFSCREEN:
+      # as if it had waited for the vblank: in step with the last one that a frame did wait for
+      period, now = 1 / self._target_fps, time.monotonic()
+      self._mouse.touched.wait(period - (now - self._vblank) % period)
+    elif COMMA_HARDWARE and self._wake_on_touch:
+      self._mouse.touched.wait(max(0.0, self._frame_start + 1 / self._target_fps - VBLANK_MARGIN - time.monotonic()))
+    self._mouse.touched.clear()  # before the events are read: one that comes after is not lost
+    self._frame_start = time.monotonic()
+
+  def _begin_frame(self) -> None:
+    self._same_picture.set_enabled(self._skip_same)
+    rl.begin_drawing()
+    self._same_picture.start()
+
+  def _end_frame(self) -> None:
+    self._skipped = self._same_picture.finish()
+    if not self._skipped:
+      rl.end_drawing()
+      self._vblank = time.monotonic()
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""
