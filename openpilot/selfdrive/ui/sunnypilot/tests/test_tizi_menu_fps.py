@@ -105,7 +105,7 @@ def test_an_untouched_menu_drops_to_the_stock_rate(gui, layout, monkeypatch):
   assert rate_after(0, touched=True) == CAMERA_FPS  # a touch does not speed up the driving view
 
 
-def test_an_idle_menu_looks_less_often_until_something_moves(gui, layout, monkeypatch):
+def test_an_idle_menu_keeps_the_stock_rate_until_something_moves(gui, layout, monkeypatch):
   from openpilot.selfdrive.ui.layouts.main import MENU_IDLE
   from openpilot.selfdrive.ui.ui_state import device, ui_state
   from openpilot.system.ui.sunnypilot.lib import application
@@ -133,21 +133,19 @@ def test_an_idle_menu_looks_less_often_until_something_moves(gui, layout, monkey
 
   for _ in range(40):  # settles
     frame(0.016)
-  assert [frame(0.2) for _ in range(12)] == [application.STILL_FPS] * 12, "also over the redraw once a second"
-  assert 0.1 < sum(waits) <= 1 / application.STILL_FPS
+  assert [frame(1 / CAMERA_FPS) for _ in range(40)] == [CAMERA_FPS] * 40, "also over the redraw once a second"
 
   label[0] = "two"
-  assert frame(0.2) == MENU_FPS
-  frame(0.001)
-  assert sum(waits) <= 1 / MENU_FPS, "the next step is not a long wait away"
-  assert frame(application.STILL_AFTER) == application.STILL_FPS
+  frame(1 / CAMERA_FPS)
+  assert frame(0.001) == MENU_FPS, "the frame after the one that changed"
+  assert frame(application.STILL_AFTER) == CAMERA_FPS
 
   gui.moving()  # the backlight, which is not drawn
   now[0] += 0.001
   layout._update_fps()
   assert gui.target_fps == MENU_FPS
   frame(application.STILL_AFTER)
-  assert frame(0.2) == application.STILL_FPS
+  assert frame(1 / CAMERA_FPS) == CAMERA_FPS
 
   # what never stops moving, as a long value scrolling, goes on at stock's rate. after a rest it is at the full one again
   rates = []
@@ -155,12 +153,13 @@ def test_an_idle_menu_looks_less_often_until_something_moves(gui, layout, monkey
     label[0] = f"step {i}"
     rates.append(frame(1 / 60))
   full = int(application.MOVING_FOR * 50)
-  assert rates[:full] == [MENU_FPS] * full
+  assert rates[1:full] == [MENU_FPS] * (full - 1)
   assert rates[-60:] == [CAMERA_FPS] * 60
   frame(application.STILL_AFTER)
-  assert frame(0.2) == application.STILL_FPS
+  assert frame(1 / CAMERA_FPS) == CAMERA_FPS
   label[0] = "moved again"
-  assert frame(0.2) == MENU_FPS
+  frame(1 / CAMERA_FPS)
+  assert frame(0.001) == MENU_FPS
   frame(application.STILL_AFTER)
 
   # no more than stock: with settings open on the road, for the screensaver, and where nobody can tell if something moved
@@ -276,7 +275,7 @@ def test_the_first_picture_after_a_dark_screen_does_not_wait(gui, monkeypatch):
   monkeypatch.setattr(rl, "set_target_fps", lambda fps: None)
   waits = []
   monkeypatch.setattr(gui._mouse.touched, "wait", waits.append)
-  gui.set_target_fps(application.STILL_FPS, wake_on_touch=True)
+  gui.set_target_fps(CAMERA_FPS, wake_on_touch=True)
   monkeypatch.setattr(gui, "_should_render", False)
   gui._wait_for_touch()
   assert not waits
@@ -284,7 +283,7 @@ def test_the_first_picture_after_a_dark_screen_does_not_wait(gui, monkeypatch):
   gui._wait_for_touch()
   assert waits == [0.0]
   gui._wait_for_touch()  # as ever from the next one on
-  assert waits[1] > 0.1
+  assert waits[1] > 0.03
 
 
 def _frame_over(gui, layout, color):

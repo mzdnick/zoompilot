@@ -27,8 +27,7 @@ PANEL_FPS = 60  # the panels' refresh rate
 MENU_FPS = int(os.getenv("UI_MENU_FPS", os.getenv("FPS", str(PANEL_FPS))))
 MENU_IDLE = 3.0  # s after the last touch that the menus keep MENU_FPS, longer than a flicked list coasts
 
-STILL_FPS = 5  # for an idle menu on which nothing moves: how often it looks for something to draw. a touch is drawn at once
-STILL_AFTER = 0.25  # s without a change
+STILL_AFTER = 0.25  # s without a change that an idle menu counts as still
 MOVING_FOR = 3.0  # s that an untouched menu moves at MENU_FPS. what goes on for longer, as a long value scrolling, is at stock's rate
 
 VBLANK_MARGIN = 0.25 / PANEL_FPS  # s. a frame that starts this early still makes the vblank it is for
@@ -94,14 +93,14 @@ class GuiApplicationExt:
       rl.set_target_fps(0 if COMMA_HARDWARE and (wake_on_touch or fps >= PANEL_FPS) else fps)
 
   def idle_fps(self, stock: int) -> int:
-    """The rate for a menu that nobody touches: low while it stands still, and full from the frame after one that differs.
+    """The rate for a menu that nobody touches: stock's while it stands still, and full from the frame after one that differs.
     Not for ever: what never stops moving would take more power than stock for as long as the screen is on."""
     if self._same_picture.unknown:  # the fps counter is on, say
       return stock
     now = time.monotonic()
     if now - self._same_picture.changed_t >= STILL_AFTER:
       self._still_t = now
-      return min(stock, STILL_FPS)
+      return stock
     return MENU_FPS if now - self._still_t < MOVING_FOR else stock
 
   def moving(self) -> None:
@@ -172,8 +171,6 @@ class GuiApplicationExt:
     if not self._skipped:
       rl.end_drawing()
       self._vblank = time.monotonic()
-    if self._target_fps == STILL_FPS and self._same_picture.changed_t > self._frame_start:
-      self.set_target_fps(MENU_FPS, wake_on_touch=True)  # now, not after the long wait for the next frame
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""
