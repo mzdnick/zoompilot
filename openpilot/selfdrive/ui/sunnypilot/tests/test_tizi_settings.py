@@ -39,6 +39,38 @@ def test_moved_switches_appear_once(params):
   assert alpha.items == [alpha._stock_cruise_toggle, alpha._alpha_long_toggle, alpha._radar_mode, alpha._set_speed_toggle]
 
 
+def test_fps_counter_without_the_rest_of_ui_debug_mode(params):
+  from openpilot.selfdrive.ui.sunnypilot.layouts.settings.developer import DeveloperLayoutSP
+  from openpilot.system.ui.lib.application import gui_app
+
+  def shown():
+    return gui_app._show_fps, gui_app._show_touches
+
+  def press(item):
+    toggle = item.action_item.toggle
+    toggle.set_enabled(True)
+    toggle._handle_mouse_release(None)
+
+  developer = DeveloperLayoutSP()
+  counter, debug = developer.fps_counter_toggle, developer._ui_debug_toggle
+  assert counter in developer._scroller._items and shown() == (False, False)
+  press(counter)
+  assert shown() == (True, False)
+  DeveloperLayoutSP()  # as after a restart
+  assert shown() == (True, False)
+
+  # either one shows it, and turning one off leaves it to the other
+  press(debug)
+  assert shown() == (True, True)
+  press(counter)
+  assert shown() == (True, True)
+  press(counter)
+  press(debug)
+  assert shown() == (True, False)
+  press(counter)
+  assert shown() == (False, False)
+
+
 @pytest.mark.parametrize(("car", "settings", "stock_cruise", "alpha", "radar", "note"), [
   # a radar race platform: longitudinal with no alpha switch, and the way back to the car's own cruise
   ({}, {}, True, False, False, None),

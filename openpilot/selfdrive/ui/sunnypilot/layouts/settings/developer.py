@@ -46,6 +46,10 @@ class DeveloperLayoutSP(DeveloperLayout):
     self._eps_flash = None
 
   def _initialize_items(self):
+    # zoompilot: UI Debug Mode's counter alone. That mode also draws touches and outlines, which slow the menus it measures
+    self.fps_counter_toggle = toggle_item_sp(tr("FPS Counter"), tr("Show the frame rate in the top left corner."),
+                                             initial_state=ui_state.params.get_bool("ShowFpsCounter"), callback=self._on_fps_counter)
+
     self.show_advanced_controls = toggle_item_sp(tr("Show Advanced Controls"),
                                                  tr("Toggle visibility of advanced zoompilot controls.<br>This only changes the visibility of the toggles; " +
                                                     "it does not change the actual enabled/disabled state."), param="ShowAdvancedControls")
@@ -76,8 +80,17 @@ class DeveloperLayoutSP(DeveloperLayout):
     self.error_log_btn = button_item(tr("Error Log"), tr("VIEW"), tr("View the error log for zoompilot crashes."), callback=self._on_error_log_clicked)
 
     # zoompilot: no Error Log row, nothing writes error.log since sentry was removed
-    self.items: list = [self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle, self.prebuilt_toggle,
-                         self.eps_flash_btn, self.race_probe_btn]
+    self.items: list = [self.fps_counter_toggle, self.show_advanced_controls, self.enable_github_runner_toggle, self.enable_copyparty_toggle,
+                         self.prebuilt_toggle, self.eps_flash_btn, self.race_probe_btn]
+
+  @staticmethod
+  def _on_fps_counter(state: bool):
+    ui_state.params.put_bool("ShowFpsCounter", state, block=True)
+    gui_app.set_show_fps(state or ui_state.params.get_bool("ShowDebugInfo"))
+
+  def _on_enable_ui_debug(self, state: bool):
+    super()._on_enable_ui_debug(state)
+    gui_app.set_show_fps(state or ui_state.params.get_bool("ShowFpsCounter"))
 
   def _open_eps_flash(self):
     if not page_allowed():
