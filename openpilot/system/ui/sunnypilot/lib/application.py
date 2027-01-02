@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 import raylib_nb as rl
 
-from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.common.hardware import COMMA_HARDWARE, HARDWARE
 from openpilot.system.ui.sunnypilot.lib.same_picture import SamePicture
 
 if TYPE_CHECKING:
@@ -30,6 +30,17 @@ MENU_IDLE = 3.0  # s after the last touch that the menus keep MENU_FPS, longer t
 STILL_AFTER = 0.25  # s without a change that an idle menu counts as still
 MOVING_FOR = 3.0  # s that an untouched menu moves at MENU_FPS. what goes on for longer, as a long value scrolling, is at stock's rate
 RESTED_AFTER = 3.0  # s without a change before it may move at MENU_FPS again, longer than a long value rests between its rounds
+
+# A frame for the comma 3X is rotated into one of two buffers, and copied from there to the panel from the next refresh on. One
+# that isn't ready 1.2 ms before it waits for another refresh, but rl.end_drawing() returns at the first one all the same. The UI
+# would then be one frame ahead, and every frame from there on drawn into the buffer that is being copied, which tears, until
+# something makes it pause.
+TWO_BUFFERS = HARDWARE.get_device_type() in ("tici", "tizi")
+REFRESH_TIME = "/sys/class/drm/card0/sde-crtc-0/vsync_event"  # of the last one: VSYNC=ns
+ROTATION = 0.0044  # s from rl.end_drawing() to a rotated frame, always the same
+IN_TIME = 0.0016  # s that it has to be ready before the refresh, with some margin
+# the display turns off 66 ms after a frame. one that comes meanwhile can take most of a refresh longer, a later one 2.4 ms
+TURNING_OFF, OFF, WAKE = 0.055, 0.1, 0.0024  # s since the last frame, and s
 
 
 class GuiApplicationExt:
@@ -53,6 +64,7 @@ class GuiApplicationExt:
     self._skip_same = False
     self._skipped = False
     self._vblank = 0.0
+    self._refresh_file = os.open(REFRESH_TIME, os.O_RDONLY) if TWO_BUFFERS and os.path.exists(REFRESH_TIME) else None
     self._rested_t = 0.0
 
   @staticmethod
@@ -168,8 +180,22 @@ class GuiApplicationExt:
   def _end_frame(self) -> None:
     self._skipped = self._same_picture.finish()
     if not self._skipped:
-      rl.end_drawing()
-      self._vblank = time.monotonic()
+      self._show_frame()
+
+  def _last_refresh(self) -> float:
+    """when it was. end_drawing() can return a little later, if the core was busy"""
+    return int(os.pread(self._refresh_file, 64, 0).split(b"=")[1]) / 1e9
+
+  def _show_frame(self) -> None:
+    """rl.end_drawing(). A frame that came too late for the refresh is waited for, so that the next one doesn't tear it."""
+    start = time.monotonic()
+    rest = start - self._vblank
+    rl.end_drawing()
+    self._vblank = time.monotonic()
+    if self._refresh_file is not None:
+      in_time = self._last_refresh() - (start + ROTATION) >= IN_TIME + (WAKE if rest > OFF else 0)
+      if not in_time or TURNING_OFF < rest <= OFF:
+        time.sleep(1 / PANEL_FPS)
 
   def grayscale_texture(self, asset_path: str, width: int, height: int) -> rl.Texture:
     """texture(), in greyscale with its alpha kept: a control that is on but greyed out."""
